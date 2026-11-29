@@ -1,0 +1,19 @@
+# @package _global_
+# R4b road-layer test (2026-11-24, the user: skip the single-plane fit): R3a (3dgut_dynamic_ecad_road.yaml, NVIDIA's
+# LiDAR ground-mesh road layer) with NuRec's per-sweep road segmentation opened up, so every road-labelled LiDAR point
+# is meshed. On mcity that segmentation fails: its spin-mesh normals are all (0, 0, 1) (the scan-grid detection finds
+# 512 elevation bins for ~128 rings, so no triangles), every sweep's dominant plane is horizontal, and road sloping
+# 0.7 deg away from it beyond ~15 m is dropped (t=10 back: 92.8% of the road behind the car). With both tolerances at
+# 1000 m the replay of NuRec's segmenter keeps 4,038,004 of 4,038,008 road-labelled points (R3a: 2,673,181).
+# Label leaks are negligible (0.10% of road points > 0.3 m from their 1 m square's median), so no outlier filter.
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_road.yaml
+  - _self_
+
+model:
+  layers:
+    road:
+      initialization:
+        ground_compat_max_distance: 1000.0
+        plane_max_distance: 1000.0

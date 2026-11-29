@@ -1,0 +1,21 @@
+# @package _global_
+# R4c at a fair 1M budget (2026-11-24, the user): R4c (3dgut_dynamic_ecad_road_rigtraj_grow.yaml: rig-trajectory road
+# start at measured LiDAR heights, road layer densified / relocated by ECAD) with B0's total of 1M Gaussians. The
+# background starts from the 669,376 SfM points and cannot prune below that, so the launcher fixes its budget there
+# (road_r3.sh --variant r4c1m: add.max_n_gaussians 669376), and the road layer gets the remaining 330k: 300k LiDAR road
+# points + 30k random path points, ECAD relocating within that cap (the initial discs are ~3.7x the 10 cm default,
+# NuRec's sparsity compensation for 300k of ~4M road points).
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_road_rigtraj_grow.yaml
+  - _self_
+
+model:
+  strategy:
+    independent_layer_max_n_gaussians:
+      road: 330000
+  layers:
+    road:
+      initialization:
+        num_point_cloud_points: 300000
+        num_random_points: 30000

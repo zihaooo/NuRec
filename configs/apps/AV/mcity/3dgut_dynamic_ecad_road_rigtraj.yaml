@@ -1,0 +1,35 @@
+# @package _global_
+# R4a road-layer test (2026-11-24, the user: a fair rerun of the 1 Nov road layer now that each LiDAR road point carries
+# the road's measured height): NuRec's road layer with its default HUGSIM-style start (lidar_rig_trajectory_road:
+# road-labelled LiDAR points, random 1M as on 1 Nov, flat 10 cm discs, plus NuRec's random points along the path) on
+# error-guided ECAD without confidence (3dgut_dynamic_ecad_err.yaml, B0's recipe). Changes against 1 Nov:
+# - every road point keeps its measured LiDAR height (project_to_z_offset false; 1 Nov moved each onto its nearest ego
+#   pose's plane at z_offset); the road-labelled points sit within 1.2 cm (median) of their 1 m square's median height,
+#   0.10% beyond 0.3 m (2026-11-24 check), so no outlier filter;
+# - z_offset -0.86 (measured; 1 Nov used -0.92), now only for the random path points;
+# - today's recipe instead of rig_calib + densify 5e-5.
+# Kept from 1 Nov: road layer left out of densification, its default (learnable) optimizer, sky MLP background.
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_err.yaml
+  - /model/gaussians/extra_signal@model.layers.background.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.road.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.dynamic_deformables.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.dynamic_rigids.extra_signal: [semantic_logits]
+  - override /model: gaussians/composite/dynamic_gaussians_road
+  - override /loss: gaussians_av_road_semantic
+  - _self_
+
+model:
+  strategy:
+    exclude_layer_ids: [road]
+  layers:
+    background:
+      # the road composite drops road-labelled points from the background's start; our background starts from the
+      # unlabelled SfM point cloud, so the road-semantic losses keep it off the road instead (as in R3a)
+      ignore_classes_from_layers: []
+    road:
+      initialization:
+        project_to_z_offset: false
+        z_offset: -0.86
+        num_point_cloud_points: 1000000

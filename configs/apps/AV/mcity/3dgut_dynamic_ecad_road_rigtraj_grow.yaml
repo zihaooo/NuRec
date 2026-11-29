@@ -1,0 +1,20 @@
+# @package _global_
+# R4c road-layer test (2026-11-24, the user: a flat road needs only one thin axis, so road Gaussians may be flat needles
+# in the road plane): R4a (3dgut_dynamic_ecad_road_rigtraj.yaml: NuRec's rig-trajectory road start at measured LiDAR
+# heights, NuRec's default learnable road optimizer) with the road layer densified and relocated by error-guided ECAD
+# from its own statistics, up to its own 2M cap (the background keeps its 1M). R4a already formed flat needles (35%,
+# orientations spread ~90 deg) but ended with only ~97k opaque road Gaussians of 1.1M, 30 x 13 cm each (B0's road:
+# 11 x 3 cm); relocation recycles the faded ones toward high SSIM error, and copies are drawn on their source's flat
+# footprint (thin axis vertical), so the layer stays flat while it gains small needles at paint and shadow edges.
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_road_rigtraj.yaml
+  - _self_
+
+model:
+  strategy:
+    exclude_layer_ids: []
+    independent_layer_max_n_gaussians:
+      road: 2000000
+    ecad:
+      layer_ids: [background, road]

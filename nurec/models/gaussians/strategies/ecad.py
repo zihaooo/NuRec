@@ -115,8 +115,12 @@ class ECADStrategy(MCMCStrategy):
         super().__init__(config, trainer_config, init_from_datasource, gaussians_nodes)
         if trainer_config.world_size != 1:
             raise ValueError("ECAD supports a single GPU")
-        if self.config.independent_layer_max_n_gaussians or self.config.cuboid_grouped_layer_ids:
-            raise ValueError("ECAD does not support independent or cuboid-grouped MCMC pools")
+        if self.config.cuboid_grouped_layer_ids:
+            raise ValueError("ECAD does not support cuboid-grouped MCMC pools")
+        # Several ECAD layers (e.g. background + a growing road layer) densify one by one from their own statistics:
+        # a layer named in independent_layer_max_n_gaussians grows to its own cap, the others to add.max_n_gaussians.
+        if not set(self.config.independent_layer_max_n_gaussians) <= set(self.config.ecad.layer_ids):
+            raise ValueError("ECAD: every independent_layer_max_n_gaussians layer must be listed in ecad.layer_ids")
         if self.config.relocate.same_track_layer_ids:
             raise ValueError("ECAD does not support same-track relocation")
         # The confidence only weights the gradient-term sources; error-guided ECAD (gradient_share 0) draws every source
@@ -139,6 +143,7 @@ class ECADStrategy(MCMCStrategy):
         self._exempt: dict[str, torch.Tensor] = {}
         self._last_log: dict[str, float] = {}
         self._warned: set[str] = set()
+        self._rows_checked: set[str] = set()
         ECAD_RENDER_STATE.enabled = True
         ECAD_RENDER_STATE.use_confidence = self._use_confidence
         e = self.config.ecad
@@ -146,7 +151,8 @@ class ECADStrategy(MCMCStrategy):
             f"ECADStrategy: layers={e.layer_ids} confidence {'on' if self._use_confidence else 'off'} relocate every "
             f"{self.config.relocate.frequency} steps "
             f"[{self.config.relocate.start_iteration}, {self.config.relocate.end_iteration}), add every "
-            f"{self.config.add.frequency} up to {self.config.add.max_n_gaussians}, gradient share {e.gradient_share}, "
+            f"{self.config.add.frequency} up to {self.config.add.max_n_gaussians} "
+            f"(own caps {dict(self.config.independent_layer_max_n_gaussians)}), gradient share {e.gradient_share}, "
             f"relocation share {e.relocation_share}, position sampling {e.sample_positions}, "
             f"MCMC noise {e.keep_mcmc_noise}"
         )
@@ -191,13 +197,35 @@ class ECADStrategy(MCMCStrategy):
         fit(self._contribution, torch.float32)
         fit(self._exempt, torch.bool)
 
-    def _single_layer(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel]) -> Optional[str]:
-        layers = [layer_id for layer_id, node in gaussians_nodes.items() if node.get_num_gaussians() > 0]
-        if len(layers) != 1 or layers[0] not in self.config.ecad.layer_ids:
+    def _ecad_layers(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel]) -> list[str]:
+        """The non-empty layers ECAD densifies, in gaussians_nodes order. Every other non-empty layer must be left out
+        of the strategy (exclude_layer_ids), e.g. a frozen road layer; all are rendered together, and _layer_rows
+        picks each ECAD layer's rows."""
+        layers = [
+            layer_id
+            for layer_id, node in gaussians_nodes.items()
+            if node.get_num_gaussians() > 0 and layer_id not in self.config.exclude_layer_ids
+        ]
+        if not layers or not set(layers) <= set(self.config.ecad.layer_ids):
             raise NotImplementedError(
-                f"ECAD currently needs exactly one non-empty Gaussian layer, listed in ecad.layer_ids; got {layers}"
+                f"ECAD needs every non-empty Gaussian layer outside exclude_layer_ids listed in ecad.layer_ids "
+                f"{list(self.config.ecad.layer_ids)}; got {layers}"
             )
-        return layers[0]
+        return layers
+
+    def _layer_cap(self, layer_id: str) -> int:
+        return self.config.independent_layer_max_n_gaussians.get(layer_id, self.config.add.max_n_gaussians)
+
+    @staticmethod
+    def _layer_rows(gaussians_nodes: TypedModuleDict[BaseGaussianModel], layer_id: str) -> tuple[int, int]:
+        """(offset, total): the layer's first row among the render's rows, which concatenate the layers in
+        gaussians_nodes order, and the total row count."""
+        offset = total = 0
+        for other_id, node in gaussians_nodes.items():
+            if other_id == layer_id:
+                offset = total
+            total += node.get_num_gaussians()
+        return offset, total
 
     @torch.no_grad()
     def _accumulate(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel]) -> None:
@@ -208,12 +236,39 @@ class ECADStrategy(MCMCStrategy):
         state.clear()
         if ssim_probe is None or radii is None:
             return
-        layer_id = self._single_layer(gaussians_nodes)
-        node = gaussians_nodes[layer_id]
-        num = node.get_num_gaussians()
-        if radii.numel() != num:
-            self._warn_once("rows", f"rendered rows {radii.numel()} != layer rows {num}; skipping ECAD statistics")
+        layers = self._ecad_layers(gaussians_nodes)
+        _, total = self._layer_rows(gaussians_nodes, layers[0])
+        if radii.numel() != total:
+            self._warn_once("rows", f"rendered rows {radii.numel()} != model rows {total}; skipping ECAD statistics")
             return
+        for layer_id in layers:
+            node = gaussians_nodes[layer_id]
+            num = node.get_num_gaussians()
+            offset, _ = self._layer_rows(gaussians_nodes, layer_id)
+            rows = slice(offset, offset + num)
+            if total != num and layer_id not in self._rows_checked and opacities is not None:
+                # several layers were rendered: check the layer's row position once against its own opacities (it has
+                # taken one optimizer step since the render: R3a 7e-4 at the right start, 0.63 at a wrong one)
+                mine = node.get_densities().detach().reshape(-1).float()
+                error = float((opacities[rows].float() - mine).abs().mean())
+                tqdm.write(f"ECADStrategy: {layer_id} = rendered rows {offset}:{offset + num} of {total}, "
+                           f"opacity mean |diff| {error:.2e}")
+                if error > 1e-2:
+                    raise RuntimeError(f"ECAD: rendered rows {offset}:{offset + num} do not hold layer {layer_id} "
+                                       f"(opacity mean |diff| {error:.3f}): the render's layer order is not "
+                                       "gaussians_nodes order")
+                self._rows_checked.add(layer_id)
+            self._accumulate_layer(
+                layer_id, node, radii[rows], None if conics is None else conics[rows],
+                None if opacities is None else opacities[rows],
+                None if ssim_probe.grad is None else ssim_probe.grad[rows],
+                None if weight_probe.grad is None else weight_probe.grad[rows], origin,
+            )
+
+    @torch.no_grad()
+    def _accumulate_layer(self, layer_id, node, radii, conics, opacities, ssim_grad, weight_grad, origin) -> None:
+        """Fold one layer's rows of this step's camera render into its statistics."""
+        num = node.get_num_gaussians()
         device = node.positions.device
         self._stat_rows(layer_id, num, device)
         visible = radii > 0
@@ -230,12 +285,12 @@ class ECADStrategy(MCMCStrategy):
             self._warn_once("grad", "positions.grad is unavailable at batch end; gradient term stays empty")
 
         # SSIM term: per-pixel 1 - SSIM shared out by blending weight.
-        if ssim_probe.grad is not None:
-            self._ssim_sum[layer_id] += ssim_probe.grad.float().clamp_min(0.0)
+        if ssim_grad is not None:
+            self._ssim_sum[layer_id] += ssim_grad.float().clamp_min(0.0)
 
         # Contribution: estimated maximum blending weight, max over views since the previous relocation.
-        if weight_probe.grad is not None and conics is not None and opacities is not None:
-            weight_sum = weight_probe.grad.float().clamp_min(0.0)
+        if weight_grad is not None and conics is not None and opacities is not None:
+            weight_sum = weight_grad.float().clamp_min(0.0)
             det = (conics[:, 0] * conics[:, 2] - conics[:, 1] * conics[:, 1]).clamp_min(1e-20)
             integral = 2.0 * math.pi / torch.sqrt(det)
             cut2 = (2.0 * torch.log((opacities / _ALPHA_THRESHOLD).clamp_min(1.0))).clamp(max=_GAUSSIAN_EXTEND**2)
@@ -384,7 +439,16 @@ class ECADStrategy(MCMCStrategy):
     def _densify(
         self, gaussians_nodes: TypedModuleDict[BaseGaussianModel], step: int, relocate: bool, add: bool
     ) -> dict[str, float]:
-        layer_id = self._single_layer(gaussians_nodes)
+        stats: dict[str, float] = {}
+        for layer_id in self._ecad_layers(gaussians_nodes):
+            for key, value in self._densify_layer(gaussians_nodes, layer_id, step, relocate, add).items():
+                stats[f"{layer_id}:{key}"] = value
+        return stats
+
+    def _densify_layer(
+        self, gaussians_nodes: TypedModuleDict[BaseGaussianModel], layer_id: str, step: int, relocate: bool, add: bool
+    ) -> dict[str, float]:
+        """Relocate and grow one layer from its own statistics, within its own population and cap."""
         node = gaussians_nodes[layer_id]
         num = node.get_num_gaussians()
         device = node.positions.device
@@ -414,7 +478,7 @@ class ECADStrategy(MCMCStrategy):
             self._contribution[layer_id] = torch.zeros(num, device=device)
 
         if add:
-            target = min(self.config.add.max_n_gaussians, int(1.05 * num))
+            target = min(self._layer_cap(layer_id), int(1.05 * num))
             n_add = max(0, target - num)
             if n_add > 0:
                 sources = self._draw_sources(weight_grad, weight_ssim, n_add)
@@ -484,8 +548,12 @@ class ECADStrategy(MCMCStrategy):
 
     @torch.no_grad()
     def _log(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel], step: int) -> None:
-        layer_id = self._single_layer(gaussians_nodes)
-        node = gaussians_nodes[layer_id]
+        for layer_id in self._ecad_layers(gaussians_nodes):
+            self._log_layer(gaussians_nodes[layer_id], layer_id, step)
+        self._last_log.clear()
+
+    @torch.no_grad()
+    def _log_layer(self, node: BaseGaussianModel, layer_id: str, step: int) -> None:
         confidence_text = "confidence off"
         if self._use_confidence:
             gamma = node.camera_extra_signal[:, 0].float()
@@ -506,12 +574,12 @@ class ECADStrategy(MCMCStrategy):
             )
         tqdm.write(
             f"ECAD step {step}: {layer_id} n={node.get_num_gaussians()} "
-            f"relocated={int(self._last_log.get('relocated', 0))} added={int(self._last_log.get('added', 0))} "
+            f"relocated={int(self._last_log.get(f'{layer_id}:relocated', 0))} "
+            f"added={int(self._last_log.get(f'{layer_id}:added', 0))} "
             f"since last log; {confidence_text}; "
             f"opacity<1/255 {float((opacity < _ALPHA_THRESHOLD).float().mean()):.1%}; "
             f"zero-contribution share {zero_share:.1%}{contribution_text}"
         )
-        self._last_log.clear()
 
 
 BaseGaussianStrategy.register_to_gaussian_strategy_factory("ecad", ECADStrategy)

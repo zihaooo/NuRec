@@ -1,0 +1,38 @@
+# @package _global_
+# R3a road-layer test (2026-11-24): error-guided ECAD without confidence (3dgut_dynamic_ecad_err.yaml) + NuRec's road
+# layer built the way NVIDIA's production car2sim_6cam preset builds it, so the only change against
+# 3dgut_dynamic_ecad_err.yaml alone (road_r3.sh --variant b0) is the road:
+# - a separate `road` layer (dynamic_gaussians_road composite) with semantic logits on every layer and the road-semantic
+#   losses (road pixels from the road layer, background kept off the road, road Gaussians flat and 1 mm thick);
+# - road initialized from a LiDAR ground mesh (LiDAR points carrying the projected camera road label, outliers removed by
+#   per-spin RANSAC planes -> 0.1 m height grid -> smoothed mesh, camera colours), positions frozen (lr 1e-6), left out
+#   of densification (ECAD densifies the background only; it picks the background's rows among the rendered layers);
+# - mcity's rig origin (OxTS) is 0.86 m above the road (LiDAR-measured), so the ground control point needs z_offset -0.86
+#   (NuRec's default 0 assumes a rig origin on the ground; RANSAC accepts planes within 0.5 m of it).
+# The sky MLP background is kept (NVIDIA's road preset switches to an environment map).
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_err.yaml
+  - /model/gaussians/extra_signal@model.layers.background.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.road.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.dynamic_deformables.extra_signal: [semantic_logits]
+  - /model/gaussians/extra_signal@model.layers.dynamic_rigids.extra_signal: [semantic_logits]
+  - /apps/prod/Hyperion-8.1/options/road_init: lidar_ground_mesh
+  - /apps/prod/Hyperion-8.1/options/road_init_points: "400000"
+  - /apps/prod/Hyperion-8.1/options/road_optimizer: geometry_lrs_1e-6_1e-4
+  - override /model: gaussians/composite/dynamic_gaussians_road
+  - override /loss: gaussians_av_road_semantic
+  - _self_
+
+model:
+  strategy:
+    exclude_layer_ids: [road]
+  layers:
+    background:
+      # the road composite drops road-labelled points from the background's start, but our background starts from the
+      # unlabelled SfM point cloud (accumulated_point_cloud), which cannot be filtered; the road-semantic losses push
+      # background Gaussians off road pixels during training instead
+      ignore_classes_from_layers: []
+    road:
+      initialization:
+        z_offset: -0.86

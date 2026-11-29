@@ -1,0 +1,18 @@
+# @package _global_
+# R3b road-layer test (2026-11-24, the user: "let it grow"): R3a (3dgut_dynamic_ecad_road.yaml: NVIDIA's ground-mesh
+# road layer on error-guided ECAD) with the road layer densified too. ECAD grows and relocates the road layer from its own
+# SSIM statistics within its own population, up to its own cap (independent_layer_max_n_gaussians), so the background
+# keeps add.max_n_gaussians. New road Gaussians are drawn on their source's flat footprint and keep the road layer's
+# frozen positions, flatness and 1 mm thickness losses. R3a lost paint and cracks with 473,700 fixed 10 cm discs.
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_road.yaml
+  - _self_
+
+model:
+  strategy:
+    exclude_layer_ids: []
+    independent_layer_max_n_gaussians:
+      road: 1000000
+    ecad:
+      layer_ids: [background, road]
