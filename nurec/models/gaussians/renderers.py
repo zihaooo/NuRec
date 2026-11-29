@@ -106,12 +106,16 @@ class _ECADRenderState:
       2. a zero probe whose gradient becomes sum_p b_i(p) e(p) for the loss's per-pixel SSIM error e(p);
       3. a zero probe whose gradient becomes sum_p b_i(p), the summed blending weight of each Gaussian.
     gamma is channel 0 of the collected `camera_extra_signal`. Single-process training only.
+    Without confidence (`use_confidence` False: error-guided ECAD, gradient_share 0, which never reads it) channels 0-1
+    are constants (1 and 0), nothing is read from `camera_extra_signal`, and that tensor is free for other signals
+    (e.g. the road layer's semantic logits).
     """
 
     num_channels: int = 4
 
     def __init__(self) -> None:
         self.enabled = False
+        self.use_confidence = True
         self.clear()
 
     def clear(self) -> None:
@@ -126,13 +130,18 @@ class _ECADRenderState:
     def attach(self, camera_extra_signal: torch.Tensor, extra_signals: Optional[torch.Tensor]) -> torch.Tensor:
         """Append the ECAD channels to the camera extra signals ([1, N, E] or None)."""
         self.clear()
-        log_confidence = camera_extra_signal[:, 0]
-        confidence = torch.exp(log_confidence.clamp(-10.0, 5.0))
-        self.ssim_probe = torch.zeros_like(confidence.detach()).requires_grad_(True)
-        self.weight_probe = torch.zeros_like(confidence.detach()).requires_grad_(True)
-        channels = torch.stack(
-            [confidence.detach(), confidence - confidence.detach(), self.ssim_probe, self.weight_probe], dim=-1
-        ).unsqueeze(0)
+        if self.use_confidence:
+            log_confidence = camera_extra_signal[:, 0]
+            confidence = torch.exp(log_confidence.clamp(-10.0, 5.0))
+            conf, conf_grad = confidence.detach(), confidence - confidence.detach()
+        else:
+            conf = torch.ones(
+                camera_extra_signal.shape[0], dtype=camera_extra_signal.dtype, device=camera_extra_signal.device
+            )
+            conf_grad = torch.zeros_like(conf)
+        self.ssim_probe = torch.zeros_like(conf).requires_grad_(True)
+        self.weight_probe = torch.zeros_like(conf).requires_grad_(True)
+        channels = torch.stack([conf, conf_grad, self.ssim_probe, self.weight_probe], dim=-1).unsqueeze(0)
         return channels if extra_signals is None else torch.cat([extra_signals, channels], dim=-1)
 
     def capture(
@@ -1713,7 +1722,7 @@ class GSplatRenderer(BaseGaussianRenderer):
                 and torch.is_grad_enabled()
                 and segment_plan is None
                 and extra_signals_sh_degree is None
-                and gaussian_parameters["camera_extra_signal"].shape[-1] >= 1
+                and (not ECAD_RENDER_STATE.use_confidence or gaussian_parameters["camera_extra_signal"].shape[-1] >= 1)
             ):
                 extra_signals = ECAD_RENDER_STATE.attach(gaussian_parameters["camera_extra_signal"], extra_signals)
                 ecad_dim = ECAD_RENDER_STATE.num_channels

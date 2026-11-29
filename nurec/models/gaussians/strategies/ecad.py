@@ -119,7 +119,10 @@ class ECADStrategy(MCMCStrategy):
             raise ValueError("ECAD does not support independent or cuboid-grouped MCMC pools")
         if self.config.relocate.same_track_layer_ids:
             raise ValueError("ECAD does not support same-track relocation")
-        for layer_id in self.config.ecad.layer_ids:
+        # The confidence only weights the gradient-term sources; error-guided ECAD (gradient_share 0) draws every source
+        # from the SSIM error, so it keeps no confidence and leaves camera_extra_signal to other signals.
+        self._use_confidence = self.config.ecad.gradient_share > 0
+        for layer_id in self.config.ecad.layer_ids if self._use_confidence else ():
             node = gaussians_nodes[layer_id]
             if node.config.particle.camera_extra_signal_dim < 1:
                 raise ValueError(
@@ -137,9 +140,11 @@ class ECADStrategy(MCMCStrategy):
         self._last_log: dict[str, float] = {}
         self._warned: set[str] = set()
         ECAD_RENDER_STATE.enabled = True
+        ECAD_RENDER_STATE.use_confidence = self._use_confidence
         e = self.config.ecad
         tqdm.write(
-            f"ECADStrategy: layers={e.layer_ids} relocate every {self.config.relocate.frequency} steps "
+            f"ECADStrategy: layers={e.layer_ids} confidence {'on' if self._use_confidence else 'off'} relocate every "
+            f"{self.config.relocate.frequency} steps "
             f"[{self.config.relocate.start_iteration}, {self.config.relocate.end_iteration}), add every "
             f"{self.config.add.frequency} up to {self.config.add.max_n_gaussians}, gradient share {e.gradient_share}, "
             f"relocation share {e.relocation_share}, position sampling {e.sample_positions}, "
@@ -151,7 +156,7 @@ class ECADStrategy(MCMCStrategy):
     @torch.no_grad()
     def maybe_initialize_buffers(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel]) -> None:
         super().maybe_initialize_buffers(gaussians_nodes)
-        if not self._fresh_start or self._confidence_initialized:
+        if not self._fresh_start or self._confidence_initialized or not self._use_confidence:
             return
         for layer_id in self.config.ecad.layer_ids:
             node = gaussians_nodes[layer_id]
@@ -249,10 +254,13 @@ class ECADStrategy(MCMCStrategy):
         """Gradient-and-confidence and SSIM source weights over the layer's current rows."""
         count = self._grad_count[layer_id]
         mean_grad = torch.where(count > 0, self._grad_sum[layer_id] / count.clamp_min(1.0), 0.0)
-        warmup = self.config.ecad.confidence_warmup_steps
-        eta = 1.0 if warmup == 0 else min(step / warmup, 1.0)
-        confidence_rank = _rank01(node.camera_extra_signal[:, 0].detach().float())
-        weight_grad = _rank01(mean_grad) * ((1.0 - eta) + eta * (1.2 - confidence_rank))
+        if self._use_confidence:
+            warmup = self.config.ecad.confidence_warmup_steps
+            eta = 1.0 if warmup == 0 else min(step / warmup, 1.0)
+            confidence_rank = _rank01(node.camera_extra_signal[:, 0].detach().float())
+            weight_grad = _rank01(mean_grad) * ((1.0 - eta) + eta * (1.2 - confidence_rank))
+        else:  # only used when a step has no SSIM statistics at all (_draw_sources' fallback)
+            weight_grad = _rank01(mean_grad)
         weight_grad = torch.where(count > 0, weight_grad, 0.0)
         weight_ssim = self._ssim_sum[layer_id].clone()
         return weight_grad, weight_ssim
@@ -478,7 +486,13 @@ class ECADStrategy(MCMCStrategy):
     def _log(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel], step: int) -> None:
         layer_id = self._single_layer(gaussians_nodes)
         node = gaussians_nodes[layer_id]
-        gamma = node.camera_extra_signal[:, 0].float()
+        confidence_text = "confidence off"
+        if self._use_confidence:
+            gamma = node.camera_extra_signal[:, 0].float()
+            p10 = gamma.quantile(0.1) if gamma.numel() < 16_000_000 else gamma.median()
+            confidence_text = (
+                f"confidence median={float(torch.exp(gamma.median())):.3f} p10={float(torch.exp(p10)):.3f}"
+            )
         opacity = node.get_densities().view(-1).float()
         contribution = self._contribution.get(layer_id)
         zero_share = float((contribution <= 0).float().mean()) if contribution is not None else float("nan")
@@ -493,8 +507,7 @@ class ECADStrategy(MCMCStrategy):
         tqdm.write(
             f"ECAD step {step}: {layer_id} n={node.get_num_gaussians()} "
             f"relocated={int(self._last_log.get('relocated', 0))} added={int(self._last_log.get('added', 0))} "
-            f"since last log; confidence median={float(torch.exp(gamma.median())):.3f} "
-            f"p10={float(torch.exp(gamma.quantile(0.1) if gamma.numel() < 16_000_000 else gamma.median())):.3f}; "
+            f"since last log; {confidence_text}; "
             f"opacity<1/255 {float((opacity < _ALPHA_THRESHOLD).float().mean()):.1%}; "
             f"zero-contribution share {zero_share:.1%}{contribution_text}"
         )

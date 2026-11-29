@@ -1,0 +1,28 @@
+# @package _global_
+# Error-guided ECAD without confidence (2026-11-24): 3dgut_dynamic_ecad.yaml with every densification source drawn from
+# the SSIM error (gradient_share 0, the whole-drive default since _wd5e). ECAD then keeps no per-Gaussian confidence
+# (it only weighted the gradient-term sources), so this preset hands camera_extra_signal back to NuRec: its size again
+# follows each layer's camera extra signals (0 here, 20 with the road layer's semantic logits) and NuRec renders it.
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad.yaml
+  - _self_
+
+model:
+  strategy:
+    ecad:
+      gradient_share: 0.0
+  layers:
+    background:
+      particle:
+        camera_extra_signal_dim: ${eval:'sum([v["n_signal_dim"] if v["sensor_type"] == "camera" else 0 for k,v in ${..extra_signal}.items()])'}
+    dynamic_rigids:
+      particle:
+        camera_extra_signal_dim: ${eval:'sum([v["n_signal_dim"] if v["sensor_type"] == "camera" else 0 for k,v in ${..extra_signal}.items()])'}
+    dynamic_deformables:
+      particle:
+        camera_extra_signal_dim: ${eval:'sum([v["n_signal_dim"] if v["sensor_type"] == "camera" else 0 for k,v in ${..extra_signal}.items()])'}
+  renderer:
+    outputs:
+      camera:
+        enable_sensor_features: true
