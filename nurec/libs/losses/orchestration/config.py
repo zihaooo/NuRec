@@ -72,6 +72,8 @@ class LossItemConfig(BaseConfigSchema):
 
     # Road Gaussians
     layer_name: str | None = None
+    # road_top: road-surface height map (npz: x0, y0, cell, nx, ny, z in the NuRec frame, NaN off the road)
+    surface_path: str | None = None
     n_samples: int | None = None
     grid_len: float | None = None
     min: float | None = None

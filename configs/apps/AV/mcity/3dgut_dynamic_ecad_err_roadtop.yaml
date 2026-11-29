@@ -1,0 +1,27 @@
+# @package _global_
+# R5 one-sided road test (2026-11-24, the user: "only the top of the road must be flat; below it there can be large
+# blobs"): error-guided ECAD without confidence (3dgut_dynamic_ecad_err.yaml, B0's recipe, no road layer) + the road_top
+# loss (render_losses.py RoadTopLoss): every background Gaussian over a road square whose centre is at most `band` m
+# above the road surface pays max(0, centre_z + k_sigma * sigma_z - road_z - tol) (mean, metres), so nothing near the
+# road rises above it while anything below it is free. Camera rays to an object standing on a flat road stay above it,
+# so an inserted car's tyres can no longer be covered by translucent road Gaussians.
+# surface_path: the scene's road height map (outputs/sim/tools/road_surface.py: median height of NuRec's own road-labelled
+# LiDAR points per 0.2 m square, NuRec frame), set per scene by the launcher (road_r3.sh --variant r5).
+
+defaults:
+  - /apps/AV/mcity/3dgut_dynamic_ecad_err.yaml
+  - _self_
+
+loss:
+  road_top:
+    fn: abs
+    reduce:
+      name: mean
+    lambda_: 10.0
+    layer_name: background
+    surface_path: null
+    lambdas:
+      band: 0.3
+      k_sigma: 3.0
+      tol: 0.0
+      thin: 0.0   # > 0: thin rather than bury (render_losses.py RoadTopLoss, 2026-11-25)

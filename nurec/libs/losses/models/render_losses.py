@@ -912,6 +912,137 @@ class ECADConfidenceLoss(BaseRenderLoss):
         )
 
 
+@register_loss("road_top")
+class RoadTopLoss(BaseRenderLoss):
+    """One-sided road-surface constraint (mcity, 2026-11-24): nothing of a near-road Gaussian may rise above the road.
+
+    For each Gaussian of ``layer_name`` over a road square of the height map in ``surface_path`` (npz: x0, y0, cell,
+    nx, ny, z[ny, nx] in the NuRec frame, NaN off the road) whose centre lies at most ``lambdas.band`` m above that
+    square's road height, the penalty is max(0, centre_z + k_sigma * sigma_z - road_z - tol), sigma_z being the
+    Gaussian's vertical standard deviation (world-z variance of R diag(s^2) R^T). The value is the mean penalty in
+    metres over those Gaussians. Gaussians entirely below the surface are free, so the road keeps any volume beneath
+    it, while camera rays to an object standing on the road (which stay above a flat road) cross no road density.
+    Gradients reach positions, scales and rotations.
+
+    ``lambdas.thin`` > 0 (2026-11-25): the hinge above buries texture -- R5 runs moved opaque near-road Gaussians 4-6 cm
+    below the LiDAR surface (B0's sit at -0.5 cm) rather than thinning them, and road footprints widened 35-58%. With
+    thin, a centre above road_z + tol is pulled down to it, and the thickness term k_sigma * sigma_z is charged only
+    against the room left above a (detached) centre, so a Gaussian at the surface becomes a thin disc instead of sinking.
+
+    ``lambdas.bilinear`` > 0 (2026-11-28): the road height under a Gaussian is interpolated bilinearly between the
+    centres of the four nearest squares (weights renormalised over road squares) instead of the containing square's
+    value. The per-square staircase imprinted 0.2 m terraces on the trained road: at square boundaries its height jumped
+    by 27% of the surface step (re, without the loss: 9%). Which Gaussians are constrained, and their tolerance, still
+    come from the containing square. ``lambdas.bilinear_max_step`` > 0 (m): neighbours whose height differs from the
+    containing square's by more than this are left out, so a real step (an object lifting the LiDAR median, a curb lip)
+    keeps its own height instead of being blended halfway (R3e flattened cones at such steps).
+    """
+
+    supported_model_types = (GaussiansComposite,)
+
+    def __init__(self, config: LossItemConfig, trainer_config: TrainerConfig, **kwargs) -> None:
+        import numpy as np
+
+        super().__init__("road_top", config, trainer_config, **kwargs)
+        lambdas = config.lambdas or {}
+        self.band = float(lambdas.get("band", 0.3))
+        self.k_sigma = float(lambdas.get("k_sigma", 3.0))
+        self.tol = float(lambdas.get("tol", 0.0))
+        # thin > 0 (2026-11-25): satisfy the constraint by thinning, not burying (see forward)
+        self.thin = float(lambdas.get("thin", 0.0)) > 0
+        # bilinear > 0 (2026-11-28): interpolate the road height between square centres (see forward)
+        self.bilinear = float(lambdas.get("bilinear", 0.0)) > 0
+        self.bilinear_max_step = float(lambdas.get("bilinear_max_step", 0.0))
+        self.layer_name = config.layer_name or "background"
+        surface = np.load(unpack_optional(config.surface_path, "road_top needs surface_path"))
+        self.x0, self.y0, self.cell = float(surface["x0"]), float(surface["y0"]), float(surface["cell"])
+        self.nx, self.ny = int(surface["nx"]), int(surface["ny"])
+        self._z_cpu = torch.from_numpy(surface["z"].astype(np.float32))
+        self._z: Optional[torch.Tensor] = None
+        # adaptive > 0 (2026-11-25): a per-square tolerance from the surface npz's 'tol' (surface_tol.py: inter-pass
+        # height disagreement) replaces the scalar tol
+        self._tol_cpu = None
+        if float(lambdas.get("adaptive", 0.0)) > 0:
+            assert "tol" in surface.files, "road_top adaptive needs a 'tol' grid in surface_path (surface_tol.py)"
+            self._tol_cpu = torch.from_numpy(surface["tol"].astype(np.float32))
+        self._tolmap: Optional[torch.Tensor] = None
+
+    def _bilinear_z(self, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
+        """Road height at each centre, bilinear between square centres; neighbours off the map or off the road (NaN)
+        are left out and the weights renormalised (the containing square always weighs >= 1/4, so a Gaussian over a road
+        square always gets a height). With bilinear_max_step > 0, neighbours more than that above or below the containing
+        square's height ``zc`` are left out too."""
+        u = (pos[:, 0] - self.x0) / self.cell - 0.5
+        v = (pos[:, 1] - self.y0) / self.cell - 0.5
+        i0 = torch.floor(u).long()
+        j0 = torch.floor(v).long()
+        fu = u - i0
+        fv = v - j0
+        num = torch.zeros_like(u)
+        den = torch.zeros_like(u)
+        for di, dj, w in ((0, 0, (1 - fu) * (1 - fv)), (1, 0, fu * (1 - fv)), (0, 1, (1 - fu) * fv), (1, 1, fu * fv)):
+            ii = i0 + di
+            jj = j0 + dj
+            ok = (ii >= 0) & (ii < self.nx) & (jj >= 0) & (jj < self.ny)
+            zz = torch.full_like(u, float("nan"))
+            zz[ok] = self._z[jj[ok], ii[ok]].to(zz.dtype)
+            good = torch.isfinite(zz)
+            if self.bilinear_max_step > 0:
+                good = good & ((zz - zc).abs() <= self.bilinear_max_step)
+            num = num + torch.where(good, w * torch.nan_to_num(zz), torch.zeros_like(u))
+            den = den + torch.where(good, w, torch.zeros_like(u))
+        return torch.where(den > 0, num / den.clamp_min(1e-12), torch.full_like(u, float("nan")))
+
+    def forward(
+        self,
+        results: GaussiansCompositeReturn,
+        target: DataAndRenderingBatch,
+        model: BaseModel,
+    ) -> Optional[LossReturn]:
+        assert isinstance(model, GaussiansComposite)
+        node = model.gaussians_nodes[self.layer_name]
+        if node.get_num_gaussians() == 0:
+            return None
+        pos = node.get_positions()
+        if self._z is None or self._z.device != pos.device:
+            self._z = self._z_cpu.to(pos.device)
+        with torch.no_grad():
+            ix = torch.floor((pos[:, 0] - self.x0) / self.cell).long()
+            iy = torch.floor((pos[:, 1] - self.y0) / self.cell).long()
+            inside = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+            road_z = torch.full_like(pos[:, 0], float("nan"))
+            road_z[inside] = self._z[iy[inside], ix[inside]]
+            if self.bilinear:
+                road_z = torch.where(torch.isfinite(road_z), self._bilinear_z(pos, road_z), road_z)
+            sel = torch.isfinite(road_z) & (pos[:, 2] - road_z <= self.band)
+        if not bool(sel.any()):
+            return None
+        if self._tol_cpu is not None:
+            if self._tolmap is None or self._tolmap.device != pos.device:
+                self._tolmap = self._tol_cpu.to(pos.device)
+            tol = self._tolmap[iy[sel], ix[sel]]
+        else:
+            tol = self.tol
+        q = torch.nn.functional.normalize(node.get_rotations("wxyz")[sel], dim=-1)
+        w, x, y, z = q.unbind(-1)
+        row_z = torch.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], dim=-1)
+        sigma_z = torch.sqrt(((row_z * node.get_scales()[sel]) ** 2).sum(-1) + 1e-12)
+        if self.thin:
+            # room between the centre and the allowed top: a centre above it moves down to it; otherwise only the
+            # thickness shrinks to fit (centre detached), so texture is not buried below the visible surface
+            gap = road_z[sel] + tol - pos[sel, 2]
+            penalty = torch.relu(-gap) + torch.relu(self.k_sigma * sigma_z - torch.relu(gap).detach())
+        else:
+            top = pos[sel, 2] + self.k_sigma * sigma_z
+            penalty = torch.relu(top - road_z[sel] - tol)
+        return LossReturn(
+            name=self.name,
+            lambda_=self.lambda_,
+            value=penalty.mean().reshape(1),
+            reduce_fn=self.reduce_fn,
+        )
+
+
 @register_loss("sky_env_map_background")
 class SkyEnvMapBackgroundLoss(BaseRenderLoss):
     supported_model_types = (GaussiansComposite,)
