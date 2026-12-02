@@ -912,6 +912,38 @@ class ECADConfidenceLoss(BaseRenderLoss):
         )
 
 
+def road_slope_map(z, cell: float, window: float):
+    """The road's slope (dz/dx, dz/dy, metres per metre) from a road height map ``z[ny, nx]`` (NaN off the road): the
+    mean of the road squares in a ``window`` m box (an odd number of squares, >= 3), where at least 30 % of the box is
+    road, then central differences; 0 where undefined (numpy, float64)."""
+    import numpy as np
+
+    k = max(3, int(round(window / cell)) | 1)
+    r = k // 2
+    road = np.isfinite(z)
+
+    def box(a):
+        c = np.pad(a, ((r + 1, r), (r + 1, r))).cumsum(0).cumsum(1)
+        return c[k:, k:] - c[:-k, k:] - c[k:, :-k] + c[:-k, :-k]
+
+    num, den = box(np.where(road, z, 0.0).astype(np.float64)), box(road.astype(np.float64))
+    zs = np.where(den > 0.3 * k * k, num / np.maximum(den, 1e-9), np.nan)
+    gy, gx = np.gradient(zs, cell)
+    return np.nan_to_num(gx), np.nan_to_num(gy)
+
+
+def sigma_along(q_wxyz: torch.Tensor, scales: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
+    """Each Gaussian's standard deviation along a unit ``direction`` [N, 3]: sqrt(d' R diag(s^2) R' d)."""
+    w, x, y, z = q_wxyz.unbind(-1)
+    rows = (
+        torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], dim=-1),
+        torch.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], dim=-1),
+        torch.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], dim=-1),
+    )
+    proj = sum(direction[:, i : i + 1] * rows[i] for i in range(3))  # d' R: the axes' components along d
+    return torch.sqrt(((proj * scales) ** 2).sum(-1) + 1e-12)
+
+
 @register_loss("road_top")
 class RoadTopLoss(BaseRenderLoss):
     """One-sided road-surface constraint (mcity, 2026-11-24): nothing of a near-road Gaussian may rise above the road.
@@ -936,6 +968,16 @@ class RoadTopLoss(BaseRenderLoss):
     come from the containing square. ``lambdas.bilinear_max_step`` > 0 (m): neighbours whose height differs from the
     containing square's by more than this are left out, so a real step (an object lifting the LiDAR median, a curb lip)
     keeps its own height instead of being blended halfway (R3e flattened cones at such steps).
+
+    ``lambdas.coplanar`` > 0 (2026-12-02, the user: a road Gaussian's plane should be coplanar with the road): the
+    centre test above misses wide flat Gaussians that lie level over a sloping road. On _wd6 (all 15 cells) such
+    sheets, 1-11 m long and ~0 cm thick with their centres within the rule, hung up to 15 cm above the road wherever it
+    fell away from their centre: 27% of the mapped road had >= 30% opacity more than 6 cm above it (vertical rays). This
+    term charges each constrained Gaussian ``coplanar`` x max(0, k_sigma x sigma_n - tol), sigma_n its standard
+    deviation along the road's normal, from the height map's slope over ``lambdas.coplanar_window`` m (default 3; the
+    map's per-square noise makes a 1 m slope ~1% off). A sheet in the road's plane has sigma_n ~ its thickness; a level
+    one over a slope of mismatch m has sigma_n ~ m x its length. A Gaussian lowers it by tilting into the road's plane
+    or by shrinking.
     """
 
     supported_model_types = (GaussiansComposite,)
@@ -966,6 +1008,13 @@ class RoadTopLoss(BaseRenderLoss):
             assert "tol" in surface.files, "road_top adaptive needs a 'tol' grid in surface_path (surface_tol.py)"
             self._tol_cpu = torch.from_numpy(surface["tol"].astype(np.float32))
         self._tolmap: Optional[torch.Tensor] = None
+        # coplanar > 0 (2026-12-02): a road Gaussian's spread along the road's normal (see the docstring)
+        self.coplanar = float(lambdas.get("coplanar", 0.0))
+        self._grad_cpu: Optional[torch.Tensor] = None
+        if self.coplanar > 0:
+            gx, gy = road_slope_map(surface["z"], self.cell, float(lambdas.get("coplanar_window", 3.0)))
+            self._grad_cpu = torch.from_numpy(np.stack([gx, gy]).astype(np.float32))
+        self._grad: Optional[torch.Tensor] = None
 
     def _bilinear_z(self, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
         """Road height at each centre, bilinear between square centres; neighbours off the map or off the road (NaN)
@@ -1035,6 +1084,13 @@ class RoadTopLoss(BaseRenderLoss):
         else:
             top = pos[sel, 2] + self.k_sigma * sigma_z
             penalty = torch.relu(top - road_z[sel] - tol)
+        if self.coplanar > 0:
+            if self._grad is None or self._grad.device != pos.device:
+                self._grad = unpack_optional(self._grad_cpu, "coplanar needs the slope map").to(pos.device)
+            g = self._grad[:, iy[sel], ix[sel]].T  # [N, 2]: the road's dz/dx, dz/dy under each centre
+            normal = torch.nn.functional.normalize(torch.cat([-g, torch.ones_like(g[:, :1])], dim=-1), dim=-1)
+            sigma_n = sigma_along(q, node.get_scales()[sel], normal)
+            penalty = penalty + self.coplanar * torch.relu(self.k_sigma * sigma_n - tol)
         return LossReturn(
             name=self.name,
             lambda_=self.lambda_,

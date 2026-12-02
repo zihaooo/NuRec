@@ -17,6 +17,16 @@ py_library(
 )
 
 pytest_test(
+    name = "road_coplanar_test",
+    srcs = ["road_coplanar_test.py"],
+    deps = [
+        ":pylib",
+        pip_requirement("numpy"),
+        pip_requirement("torch"),
+    ],
+)
+
+pytest_test(
     name = "camera_loss_masks_test",
     srcs = ["camera_loss_masks_test.py"],
     deps = [
