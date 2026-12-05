@@ -515,13 +515,16 @@ class RowSelectiveAdam(torch.optim.Optimizer):
     the rows of the frames trained this step, each row with its own step count for the bias correction, as if every
     frame had its own Adam that sees only its own samples. Rows not trained this step keep their values and moments:
     no momentum drift, and the regularisers' gradient on them is dropped. Every other parameter (per-camera
-    vignetting / CRF) is plain Adam. `rows_fn` returns the trained rows (LongTensor) or None.
+    vignetting / CRF) is plain Adam. `rows_fn` returns the trained rows (LongTensor) or None. `row_lr_scale` (optional,
+    one float per row): each row's learning rate is the group's times its value (ppisp_row_lr_scale_file).
     """
 
-    def __init__(self, params, *, lr: float, betas: tuple[float, float], eps: float, row_params, rows_fn):
+    def __init__(self, params, *, lr: float, betas: tuple[float, float], eps: float, row_params, rows_fn,
+                 row_lr_scale: torch.Tensor | None = None):
         super().__init__(params, dict(lr=lr, betas=tuple(betas), eps=eps))
         self._row_param_ids = {id(p) for p in row_params}
         self._rows_fn = rows_fn
+        self._row_lr_scale = row_lr_scale
 
     @torch.no_grad()
     def step(self, closure=None):  # type: ignore[override]
@@ -551,7 +554,8 @@ class RowSelectiveAdam(torch.optim.Optimizer):
                     shape = (-1,) + (1,) * (p.dim() - 1)
                     bc1 = (1 - torch.pow(b1, s)).view(shape)
                     bc2 = (1 - torch.pow(b2, s)).view(shape)
-                    p[rows] = p[rows] - lr * (m / bc1) / ((v / bc2).sqrt() + eps)
+                    row_lr = lr if self._row_lr_scale is None else lr * self._row_lr_scale[rows].view(shape)
+                    p[rows] = p[rows] - row_lr * (m / bc1) / ((v / bc2).sqrt() + eps)
                     state["exp_avg"][rows] = m
                     state["exp_avg_sq"][rows] = v
                     state["step"][rows] = s
@@ -824,11 +828,27 @@ class PPISPPostProcessing(BasePostProcessing):
         ppisp_optimizers = self.ppisp.create_optimizers()
         if self.config.ppisp_row_selective:  # same parameters and hyper-parameters, per-frame rows updated sparsely
             group = ppisp_optimizers[0].param_groups[0]
+            row_lr_scale = None
+            if self.config.ppisp_row_lr_scale_file:
+                import numpy as np
+
+                scale = np.load(self.config.ppisp_row_lr_scale_file).astype(np.float32).reshape(-1)
+                n_rows = self.ppisp.exposure_params.shape[0]
+                if scale.shape[0] != n_rows:
+                    raise ValueError(f"ppisp_row_lr_scale_file has {scale.shape[0]} values for {n_rows} per-frame rows")
+                row_lr_scale = torch.from_numpy(scale).to(self.ppisp.exposure_params.device)
+                fast = scale != 1.0
+                logger.info("PPISP per-frame rows: learning rate x %s on %d of %d rows (%s)",
+                            sorted(set(np.round(scale[fast], 4).tolist())) or "1", int(fast.sum()), n_rows,
+                            self.config.ppisp_row_lr_scale_file)
             ppisp_optimizers[0] = RowSelectiveAdam(
                 group["params"], lr=group["lr"], betas=group["betas"], eps=group["eps"],
                 row_params=[self.ppisp.exposure_params, self.ppisp.color_params], rows_fn=self._pop_trained_rows,
+                row_lr_scale=row_lr_scale,
             )
             logger.info("PPISP per-frame exposure / colour rows: row-selective Adam (only the trained frame's rows)")
+        elif self.config.ppisp_row_lr_scale_file:
+            raise ValueError("ppisp_row_lr_scale_file needs ppisp_row_selective=true")
         ppisp_schedulers = self.ppisp.create_schedulers(ppisp_optimizers, max_steps)
 
         result: List[OptimizerLRSchedulerConfig] = []

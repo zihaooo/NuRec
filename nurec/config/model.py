@@ -1305,6 +1305,11 @@ class PPISPPostProcessingConfig(BasePostProcessingConfig):
     # momentum after each of its samples, which leaves isolated over-exposed frames when every image is sampled only
     # a few times. False (default): the library's dense Adam; the mcity multi-clip stage-2 driver enables it.
     ppisp_row_selective: bool = False
+    # With ppisp_row_selective: a per-row learning-rate multiplier for the per-frame rows, an .npy of one float per row
+    # (training frames, camera-major as the per-frame tensors). mcity, 2026-12-05: rows whose frame had no usable sky in
+    # the sky-only stage 1 start from a guess (interpolated or stuck) and get only a few updates in stage 2, so they
+    # train faster than the rest. None (default): every row at the PPISP learning rate.
+    ppisp_row_lr_scale_file: Optional[str] = None
 
     # Controller optimizer (forwarded to ppisp.PPISPConfig)
     controller_lr: float = 0.001
