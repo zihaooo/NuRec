@@ -14,7 +14,11 @@ from pydantic import model_validator
 
 from nurec.config.base_schema import BaseConfigSchema, Field, resolve_per_sensor, validate_per_sensor_coverage
 from nurec.config.checkpoint import CheckpointConfig
-from nurec.config.component_only import ComponentOnlyConfig, validate_component_only
+from nurec.config.component_only import (
+    ComponentOnlyConfig,
+    validate_component_only,
+    validate_component_only_trainable_rows,
+)
 from nurec.config.datamodule import SODatamoduleConfig
 from nurec.config.dataset import (
     NCoreDatasetConfig,
@@ -225,6 +229,9 @@ class NuRecConfig(BaseConfigSchema):
         validate_component_only(self.component_only, self.model.layers)
         self._setup_update_n_epochs()
         self._setup_resume_path()
+        validate_component_only_trainable_rows(
+            self.component_only, self.checkpoint.morton_sort.enabled, self.resume, self.resume_weights_only
+        )
         self._setup_run_id()  # modifies self.ckpt_dir so needs to be called AFTER _setup_resume_path
 
         # Handle train_config_name setup

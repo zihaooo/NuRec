@@ -200,13 +200,14 @@ class ECADStrategy(MCMCStrategy):
     def _ecad_layers(self, gaussians_nodes: TypedModuleDict[BaseGaussianModel]) -> list[str]:
         """The non-empty layers ECAD densifies, in gaussians_nodes order. Every other non-empty layer must be left out
         of the strategy (exclude_layer_ids), e.g. a frozen road layer; all are rendered together, and _layer_rows
-        picks each ECAD layer's rows."""
+        picks each ECAD layer's rows. Empty when every layer is left out (e.g. a component_only run that trains only
+        chosen rows): then ECAD has nothing to densify and does nothing."""
         layers = [
             layer_id
             for layer_id, node in gaussians_nodes.items()
             if node.get_num_gaussians() > 0 and layer_id not in self.config.exclude_layer_ids
         ]
-        if not layers or not set(layers) <= set(self.config.ecad.layer_ids):
+        if not set(layers) <= set(self.config.ecad.layer_ids):
             raise NotImplementedError(
                 f"ECAD needs every non-empty Gaussian layer outside exclude_layer_ids listed in ecad.layer_ids "
                 f"{list(self.config.ecad.layer_ids)}; got {layers}"
@@ -237,6 +238,8 @@ class ECADStrategy(MCMCStrategy):
         if ssim_probe is None or radii is None:
             return
         layers = self._ecad_layers(gaussians_nodes)
+        if not layers:
+            return
         _, total = self._layer_rows(gaussians_nodes, layers[0])
         if radii.numel() != total:
             self._warn_once("rows", f"rendered rows {radii.numel()} != model rows {total}; skipping ECAD statistics")

@@ -284,6 +284,29 @@ class ComponentOnlyLayerConfig(BaseConfigSchema):
         ),
     )
 
+    trainable_rows_file: Optional[str] = Field(
+        default=None,
+        description=(
+            "Enabled layer only: an .npz holding 'rows' (the indices of the Gaussian rows that train) and "
+            "'n_rows' (the layer's Gaussian count those indices refer to, checked against the loaded layer). "
+            "A gradient hook zeroes every other row. The layer then sits out densification/pruning so the "
+            "rows keep their indices; checkpoint.morton_sort must be off and a resume must be weights-only."
+        ),
+    )
+
+    trainable_parameters: Optional[list[str]] = Field(
+        default=None,
+        description=(
+            "Enabled layer only: the per-Gaussian parameters that train (e.g. features_albedo, "
+            "features_specular); every other per-Gaussian parameter of the layer gets an all-zero gradient. "
+            "None trains them all. Like trainable_rows_file, it takes the layer out of densification/pruning."
+        ),
+    )
+
+    def restricts_rows(self) -> bool:
+        """True if only some rows or some per-Gaussian parameters of the layer train."""
+        return self.trainable_rows_file is not None or self.trainable_parameters is not None
+
     @model_validator(mode="after")
     def _check_masks(self) -> "ComponentOnlyLayerConfig":
         _validate_masks_fields(self.masks, self.masks_operation, "component_only layer entry")
@@ -291,6 +314,17 @@ class ComponentOnlyLayerConfig(BaseConfigSchema):
             raise ValueError(
                 "component_only layer entry: empty 'scope' — omit the entry entirely to disable background"
             )
+        if self.trainable_parameters is not None:
+            if len(self.trainable_parameters) == 0:
+                raise ValueError(
+                    "component_only layer entry: empty 'trainable_parameters' — omit it to train every "
+                    "parameter, or freeze the layer with state: frozen"
+                )
+            if len(set(self.trainable_parameters)) != len(self.trainable_parameters):
+                raise ValueError(
+                    f"component_only layer entry: duplicate entries in 'trainable_parameters' "
+                    f"{self.trainable_parameters}"
+                )
         return self
 
 
@@ -593,6 +627,19 @@ def validate_component_only(
             )
         layer_config = model_layers[layer_id]
 
+        if entry.restricts_rows():
+            states = set(entry.scope.values()) if entry.scope is not None else {entry.state}
+            if ComponentState.enabled not in states or ComponentState.frozen in states:
+                raise ValueError(
+                    f"{ctx}: trainable_rows_file / trainable_parameters need an enabled layer with no frozen "
+                    f"part (got {sorted(s.value for s in states)}); a frozen population has nothing to train"
+                )
+            if entry.tracks is not None:
+                raise ValueError(
+                    f"{ctx}: trainable_rows_file / trainable_parameters cannot be combined with per-track "
+                    f"overrides; select the rows in the file instead"
+                )
+
         if layer_id == BACKGROUND_LAYER_ID:
             if entry.masks is not None or entry.tracks is not None:
                 raise ValueError(
@@ -633,4 +680,34 @@ def validate_component_only(
                 "component_only.layers.background.scope: 'bbox' region requires at least one "
                 "non-disabled sibling with a bbox-type mask — with none, the frustum region is "
                 "empty and no background Gaussian could ever receive supervision there"
+            )
+
+
+def validate_component_only_trainable_rows(
+    component_only: ComponentOnlyConfig,
+    morton_sort_enabled: bool,
+    resume: Optional[str],
+    resume_weights_only: bool,
+) -> None:
+    """Run-level rules for ``trainable_rows_file`` / ``trainable_parameters``.
+
+    They need settings outside ``model.layers``, so ``validate_component_only`` cannot check them:
+
+    * a rows file indexes rows, and the Morton reorder before each checkpoint capture moves rows, so the file
+      would select other Gaussians after the first capture (and in the saved checkpoint);
+    * a full resume restores Adam's moments, and those keep moving the rows whose gradient the hook zeroes.
+    """
+    if not component_only.enabled:
+        return
+    for layer_id, entry in component_only.layers.items():
+        ctx = f"component_only.layers.{layer_id}"
+        if entry.trainable_rows_file is not None and morton_sort_enabled:
+            raise ValueError(
+                f"{ctx}.trainable_rows_file needs checkpoint.morton_sort.enabled=false: the Morton reorder at "
+                f"each checkpoint capture moves the rows, so the file's indices would select other Gaussians"
+            )
+        if entry.restricts_rows() and resume is not None and not resume_weights_only:
+            raise ValueError(
+                f"{ctx}: trainable_rows_file / trainable_parameters need resume_weights_only=true when resuming: "
+                f"a full resume restores Adam's moments, which keep moving the rows whose gradient is zeroed"
             )

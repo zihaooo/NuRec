@@ -16,6 +16,7 @@ Two harnesses:
 """
 
 import copy
+import tempfile
 import unittest
 
 from collections.abc import Sequence
@@ -1330,6 +1331,108 @@ class TestApplyBackgroundScope(_MaskHarness):
         node.positions.sum().backward()
         self.assertTrue(torch.equal(_grad(node.positions)[0].cpu(), torch.zeros(3)))
         self.assertTrue(torch.equal(_grad(node.positions)[1].cpu(), torch.ones(3)))
+
+
+class _FakeColourNode(_FakeBackgroundNode):
+    """Background stand-in carrying the colour parameters that trainable_parameters names."""
+
+    def __init__(self, n: int):
+        super().__init__(torch.randn(n, 3))
+        self.features_albedo = torch.nn.Parameter(torch.randn(n, 3))
+        self.features_specular = torch.nn.Parameter(torch.randn(n, 15, 3))
+
+
+class TestTrainableRows(unittest.TestCase):
+    """trainable_rows_file / trainable_parameters: per-row, per-parameter gradient hooks."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _model(
+        self, rows: Optional[Sequence[int]] = (1, 3), n_rows: int = 4, parameters: Optional[list[str]] = None
+    ) -> tuple[GaussiansComposite, _FakeColourNode]:
+        path = None
+        if rows is not None:
+            path = str(Path(self._tmp.name) / "rows.npz")
+            np.savez(path, rows=np.asarray(rows, dtype=np.int64), n_rows=n_rows)
+        entry = ComponentOnlyLayerConfig(trainable_rows_file=path, trainable_parameters=parameters)
+        model = _bare(_enabled_config(background=entry))
+        node = _FakeColourNode(4)
+        model.gaussians_nodes = TypedModuleDict({"background": node})
+        return model, node
+
+    @staticmethod
+    def _backward(node: _FakeColourNode) -> None:
+        (node.positions.sum() + node.features_albedo.sum() + node.features_specular.sum()).backward()
+
+    def test_rows_and_parameters(self) -> None:
+        model, node = self._model(parameters=["features_albedo"])
+        model._apply_component_only_trainable_rows()
+        self._backward(node)
+        rows = torch.tensor([False, True, False, True])
+        self.assertTrue(torch.equal(_grad(node.features_albedo)[rows], torch.ones(2, 3)))
+        self.assertTrue(torch.equal(_grad(node.features_albedo)[~rows], torch.zeros(2, 3)))
+        self.assertTrue(torch.equal(_grad(node.features_specular), torch.zeros(4, 15, 3)))
+        self.assertTrue(torch.equal(_grad(node.positions), torch.zeros(4, 3)))
+
+    def test_every_parameter_of_the_rows_without_a_parameter_list(self) -> None:
+        model, node = self._model(rows=(0,))
+        model._apply_component_only_trainable_rows()
+        self._backward(node)
+        for param in (node.positions, node.features_albedo, node.features_specular):
+            self.assertTrue(bool((_grad(param)[0] == 1).all()))
+            self.assertTrue(bool((_grad(param)[1:] == 0).all()))
+
+    def test_parameters_without_a_rows_file(self) -> None:
+        model, node = self._model(rows=None, parameters=["features_specular"])
+        model._apply_component_only_trainable_rows()
+        self._backward(node)
+        self.assertTrue(bool((_grad(node.features_specular) == 1).all()))
+        self.assertTrue(torch.equal(_grad(node.features_albedo), torch.zeros(4, 3)))
+
+    def test_adam_leaves_frozen_rows_bit_identical_even_with_nan_gradients(self) -> None:
+        model, node = self._model(parameters=["features_albedo"])
+        model._apply_component_only_trainable_rows()
+        before = {name: p.detach().clone() for name, p in node.named_parameters()}
+        nan_rows = torch.tensor([[float("nan")], [1.0], [float("inf")], [1.0]])
+        (node.features_albedo * nan_rows).sum().backward()
+        node.positions.sum().backward()
+        opt = torch.optim.Adam([node.positions, node.features_albedo, node.features_specular], lr=0.1)
+        opt.step()
+        for name in ("positions", "features_specular"):
+            self.assertTrue(torch.equal(getattr(node, name).detach(), before[name]))
+        self.assertTrue(torch.equal(node.features_albedo.detach()[[0, 2]], before["features_albedo"][[0, 2]]))
+        self.assertFalse(torch.equal(node.features_albedo.detach()[[1, 3]], before["features_albedo"][[1, 3]]))
+
+    def test_rows_file_for_another_checkpoint_rejected(self) -> None:
+        model, _ = self._model(n_rows=5)
+        with self.assertRaisesRegex(ValueError, "made for another checkpoint"):
+            model._apply_component_only_trainable_rows()
+        model, _ = self._model(rows=(4,))
+        with self.assertRaisesRegex(ValueError, "in \\[0, 4\\)"):
+            model._apply_component_only_trainable_rows()
+
+    def test_unknown_parameter_rejected(self) -> None:
+        model, _ = self._model(parameters=["features_albedo", "colour"])
+        with self.assertRaisesRegex(ValueError, "not per-Gaussian parameters"):
+            model._apply_component_only_trainable_rows()
+
+    def test_lazy_layer_waits_for_the_checkpoint_load(self) -> None:
+        model, node = self._model(parameters=["features_albedo"])
+        materialized = node.positions
+        node.positions = cast(Any, torch.nn.parameter.UninitializedParameter())
+        model._apply_component_only_trainable_rows()  # lazy -> no-op
+        node.positions = materialized
+        model.reapply_component_only_runtime_state()
+        self._backward(node)
+        self.assertTrue(torch.equal(_grad(node.features_albedo)[0], torch.zeros(3)))
+        self.assertTrue(torch.equal(_grad(node.features_albedo)[1], torch.ones(3)))
+
+    def test_restricted_layers_listed(self) -> None:
+        model, _ = self._model()
+        self.assertEqual(model._component_only_row_restricted_layers(), ["background"])
+        self.assertEqual(_bare(None)._component_only_row_restricted_layers(), [])
 
 
 class TestApplyFreeze(unittest.TestCase):

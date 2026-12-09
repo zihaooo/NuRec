@@ -29,6 +29,7 @@ from nurec.config.component_only import (
     ScopeRegion,
     resolve_layer_masks,
     validate_component_only,
+    validate_component_only_trainable_rows,
 )
 
 
@@ -550,6 +551,69 @@ class TestCrossValidation(unittest.TestCase):
             },
         )
         validate_component_only(config, _model_layers())  # no raise
+
+
+class TestTrainableRows(unittest.TestCase):
+    def _layers(self) -> dict:
+        return {"background": _background_cfg(), "dynamic_rigids": _rigids_cfg()}
+
+    def _config(self, **entry: object) -> ComponentOnlyConfig:
+        return ComponentOnlyConfig(enabled=True, layers={"background": ComponentOnlyLayerConfig(**entry)})
+
+    def test_enabled_background_accepted(self) -> None:
+        config = self._config(trainable_rows_file="rows.npz", trainable_parameters=["features_albedo"])
+        validate_component_only(config, self._layers())
+        self.assertTrue(config.layers["background"].restricts_rows())
+        self.assertFalse(ComponentOnlyLayerConfig().restricts_rows())
+
+    def test_frozen_or_mixed_population_rejected(self) -> None:
+        frozen = self._config(state=ComponentState.frozen, trainable_rows_file="rows.npz")
+        with self.assertRaisesRegex(ValueError, "enabled layer with no frozen part"):
+            validate_component_only(frozen, self._layers())
+        mixed = self._config(
+            scope={ScopeRegion.residual: ComponentState.enabled, ScopeRegion.bbox: ComponentState.frozen},
+            trainable_parameters=["features_albedo"],
+        )
+        with self.assertRaisesRegex(ValueError, "enabled layer with no frozen part"):
+            validate_component_only(mixed, self._layers())
+
+    def test_per_track_overrides_rejected(self) -> None:
+        config = ComponentOnlyConfig(
+            enabled=True,
+            layers={
+                "dynamic_rigids": ComponentOnlyLayerConfig(
+                    trainable_rows_file="rows.npz", tracks={"t0": ComponentOnlyTrackConfig()}
+                )
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "per-track overrides"):
+            validate_component_only(config, self._layers())
+
+    def test_empty_or_duplicate_parameters_rejected(self) -> None:
+        with self.assertRaisesRegex(ValidationError, "empty 'trainable_parameters'"):
+            ComponentOnlyLayerConfig(trainable_parameters=[])
+        with self.assertRaisesRegex(ValidationError, "duplicate entries"):
+            ComponentOnlyLayerConfig(trainable_parameters=["features_albedo", "features_albedo"])
+
+    def test_rows_file_needs_morton_sort_off(self) -> None:
+        config = self._config(trainable_rows_file="rows.npz")
+        with self.assertRaisesRegex(ValueError, "morton_sort"):
+            validate_component_only_trainable_rows(config, True, None, False)
+        validate_component_only_trainable_rows(config, False, None, False)
+        # A parameter-only restriction is row-order independent, so the reorder is harmless.
+        validate_component_only_trainable_rows(self._config(trainable_parameters=["features_albedo"]), True, None, False)
+
+    def test_full_resume_rejected(self) -> None:
+        config = self._config(trainable_parameters=["features_albedo"])
+        with self.assertRaisesRegex(ValueError, "resume_weights_only"):
+            validate_component_only_trainable_rows(config, False, "last.ckpt", False)
+        validate_component_only_trainable_rows(config, False, "last.ckpt", True)
+
+    def test_inert_when_component_only_disabled(self) -> None:
+        config = ComponentOnlyConfig(
+            enabled=False, layers={"background": ComponentOnlyLayerConfig(trainable_rows_file="rows.npz")}
+        )
+        validate_component_only_trainable_rows(config, True, "last.ckpt", False)
 
 
 if __name__ == "__main__":

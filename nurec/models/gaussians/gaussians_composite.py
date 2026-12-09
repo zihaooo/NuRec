@@ -361,6 +361,20 @@ def _make_row_grad_hook(trainable_rows: torch.Tensor) -> Callable[[torch.Tensor]
     return hook
 
 
+def _make_row_select_grad_hook(trainable_rows: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
+    """Gradient hook setting rows where ``trainable_rows`` is False to exactly zero.
+
+    Used by ``trainable_rows_file`` / ``trainable_parameters``. Unlike a multiply, ``torch.where`` also clears a
+    NaN or inf gradient, so a fresh Adam leaves every frozen row bit-identical.
+    """
+
+    def hook(grad: torch.Tensor) -> torch.Tensor:
+        keep = trainable_rows.to(grad.device).view(-1, *([1] * (grad.ndim - 1)))
+        return torch.where(keep, grad, torch.zeros((), dtype=grad.dtype, device=grad.device))
+
+    return hook
+
+
 class GaussiansComposite(BaseModel, CompositeModel):
     # Keep the lazy-initialization lock out of instance state: render-context shells
     # shallow-clone that state, and deepcopy/pickle cannot copy a threading.Lock.
@@ -816,6 +830,14 @@ class GaussiansComposite(BaseModel, CompositeModel):
                 "states install per-row gradient hooks densification cannot respect"
             )
             strategy_excludes.add(BACKGROUND_LAYER_ID)
+        for layer_id in self._component_only_row_restricted_layers():
+            if layer_id in gaussians_nodes:
+                log.warning(
+                    "component_only: excluding layer '%s' from densification/pruning — trainable_rows_file / "
+                    "trainable_parameters install per-row gradient hooks that densification cannot respect",
+                    layer_id,
+                )
+                strategy_excludes.add(layer_id)
         strategy_config = self.config.strategy
         if strategy_excludes:
             strategy_config = strategy_config.model_copy(
@@ -1832,6 +1854,7 @@ class GaussiansComposite(BaseModel, CompositeModel):
         # may have (re)created parameter tensors. These same three are reapplied
         # after a checkpoint load (see reapply_component_only_runtime_state).
         self._apply_component_only_background_hooks()
+        self._apply_component_only_trainable_rows()
         self._apply_component_only_frozen_tracks()
         self._apply_component_only_freeze()
         self.refresh_mcmc_scenes()
@@ -2102,6 +2125,76 @@ class GaussiansComposite(BaseModel, CompositeModel):
             if param.requires_grad and param.shape[:1] == trainable.shape:
                 param.register_hook(_make_row_grad_hook(trainable))
 
+    def _component_only_row_restricted_layers(self) -> list[str]:
+        """Layers whose component_only entry sets trainable_rows_file or trainable_parameters."""
+        if self.component_only is None:
+            return []
+        return [layer_id for layer_id, entry in self.component_only.layers.items() if entry.restricts_rows()]
+
+    def _apply_component_only_trainable_rows(self, layer_ids: Optional[Collection[str]] = None) -> None:
+        """Install the trainable_rows_file / trainable_parameters gradient hooks (runtime-only).
+
+        Every per-Gaussian parameter of the layer gets a hook: a listed parameter (or every one, when
+        trainable_parameters is None) keeps the gradient of the file's rows (or of all rows, without a file),
+        any other parameter keeps none. The layer sits out densification (see construction), so the rows keep
+        their indices; config validation keeps the Morton reorder off when a rows file is set.
+
+        ``layer_ids`` restricts the install to those layers, and None covers all of them, as in
+        ``_apply_component_only_background_hooks``.
+        """
+        if self.component_only is None:
+            return
+        for layer_id in self._component_only_row_restricted_layers():
+            if layer_id not in self.gaussians_nodes or (layer_ids is not None and layer_id not in layer_ids):
+                continue
+            entry = self.component_only.layers[layer_id]
+            node = self.gaussians_nodes[layer_id]
+            if isinstance(node.positions, torch.nn.parameter.UninitializedParameter):
+                continue  # lazy: reinstalled once the parameters are materialized
+            n_rows = node.get_num_gaussians()
+            if n_rows == 0:
+                continue
+            rows = torch.ones(n_rows, dtype=torch.bool)
+            if entry.trainable_rows_file is not None:
+                with np.load(entry.trainable_rows_file) as data:
+                    picked = np.asarray(data["rows"]).astype(np.int64).reshape(-1)
+                    expected = int(data["n_rows"])
+                if expected != n_rows:
+                    raise ValueError(
+                        f"component_only.layers.{layer_id}.trainable_rows_file indexes {expected} rows, but the "
+                        f"layer has {n_rows}: it was made for another checkpoint"
+                    )
+                if picked.size == 0 or picked.min() < 0 or picked.max() >= n_rows:
+                    raise ValueError(
+                        f"component_only.layers.{layer_id}.trainable_rows_file: rows must be non-empty and in "
+                        f"[0, {n_rows})"
+                    )
+                rows = torch.zeros(n_rows, dtype=torch.bool)
+                rows[torch.from_numpy(picked)] = True
+            per_row = {
+                name: param
+                for name, param in node.named_parameters(recurse=False)
+                if param.requires_grad and param.shape[:1] == rows.shape
+            }
+            if entry.trainable_parameters is not None:
+                unknown = sorted(set(entry.trainable_parameters) - set(per_row))
+                if unknown:
+                    raise ValueError(
+                        f"component_only.layers.{layer_id}.trainable_parameters: {unknown} are not per-Gaussian "
+                        f"parameters of the layer (available: {sorted(per_row)})"
+                    )
+            none = torch.zeros_like(rows)
+            for name, param in per_row.items():
+                trains = entry.trainable_parameters is None or name in entry.trainable_parameters
+                param.register_hook(_make_row_select_grad_hook(rows if trains else none))
+            log.info(
+                "component_only: layer '%s' trains %d / %d rows of %s (other per-Gaussian parameters: none)",
+                layer_id,
+                int(rows.sum()),
+                n_rows,
+                sorted(per_row) if entry.trainable_parameters is None else sorted(entry.trainable_parameters),
+            )
+
     def reapply_component_only_runtime_state(self) -> None:
         """Reinstall the runtime-only component-only state after a state-dict load.
 
@@ -2116,6 +2209,7 @@ class GaussiansComposite(BaseModel, CompositeModel):
         if self.component_only is None:
             return
         self._apply_component_only_background_hooks()
+        self._apply_component_only_trainable_rows()
         self._apply_component_only_frozen_tracks()
         self._apply_component_only_freeze()
 
@@ -2131,6 +2225,7 @@ class GaussiansComposite(BaseModel, CompositeModel):
         if self.component_only is None:
             return
         self._apply_component_only_background_hooks(layer_ids)
+        self._apply_component_only_trainable_rows(layer_ids)
         self._apply_component_only_frozen_tracks(layer_ids, freeze_track_params=False)
 
     def _apply_component_only_freeze(self) -> None:
