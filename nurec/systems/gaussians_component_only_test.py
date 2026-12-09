@@ -10,8 +10,11 @@ methods only read ``model._component_only_mask_spec`` and
 ``GaussiansSystem`` is irrelevant to them and stays unconstructed.
 """
 
+import json
+import tempfile
 import unittest
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
@@ -790,7 +793,9 @@ class TestSupervisedOnlyCameraSetup(unittest.TestCase):
                 ):
                     system._setup_component_only_camera_supervision()
 
-                find.assert_called_once_with("samplers", system.model, device=system.device, rank=0, world_size=1)
+                find.assert_called_once_with(
+                    "samplers", system.model, device=system.device, rank=0, world_size=1, allowed_pairs=None
+                )
                 gather.assert_called_once_with([("cam", 3)], local_error=None)
                 install.assert_called_once_with("samplers", {("cam", 3)})
                 cast(mock.MagicMock, dataset.apply_samples_per_epoch_scaling).assert_called_once_with(
@@ -802,6 +807,44 @@ class TestSupervisedOnlyCameraSetup(unittest.TestCase):
                 self.assertIs(system._component_only_camera_coverage_plan, restriction.plan)
                 restriction.plan.set_batch_index_offset.assert_called_once_with(0)
                 self.assertEqual(system._lr_scheduler_epoch_steps, (100, 25) if scale else None)
+
+    def test_frames_file_narrows_the_pairs_checked(self) -> None:
+        system, _ = self._system_and_dataset(scale=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            frames_file = Path(tmp) / "frames.json"
+            frames_file.write_text(json.dumps({"cam": [3, 9], "other": [1]}))
+            system.model = _ns(
+                component_only=ComponentOnlyConfig.model_validate(
+                    {
+                        "enabled": True,
+                        "camera_supervision": {
+                            "frame_selection": CameraFrameSelection.supervised_only,
+                            "frames_file": str(frames_file),
+                        },
+                    }
+                )
+            )
+            samplers = _ns(plan=_ns(iter_pairs=lambda: iter([("cam", 3), ("cam", 4)])))
+            with (
+                mock.patch("nurec.systems.gaussians.resolve_supervised_camera_samplers", return_value=samplers),
+                mock.patch(
+                    "nurec.systems.gaussians.find_local_eligible_camera_pairs", return_value=[("cam", 3)]
+                ) as find,
+                mock.patch("nurec.systems.gaussians.gather_eligible_camera_pairs", return_value={("cam", 3)}),
+                mock.patch(
+                    "nurec.systems.gaussians.install_eligible_camera_plan", return_value=self._restriction()
+                ),
+                mock.patch("torch.distributed.is_available", return_value=False),
+            ):
+                system._setup_component_only_camera_supervision()
+        find.assert_called_once_with(
+            samplers,
+            system.model,
+            device=system.device,
+            rank=0,
+            world_size=1,
+            allowed_pairs={("cam", 3), ("cam", 9), ("other", 1)},
+        )
 
     def test_epoch_end_resume_seeds_the_next_coverage_segment(self) -> None:
         system, dataset = self._system_and_dataset(scale=False)
@@ -874,7 +917,9 @@ class TestSupervisedOnlyCameraSetup(unittest.TestCase):
             mock.patch("torch.distributed.get_world_size", return_value=4),
         ):
             system._setup_component_only_camera_supervision()
-        find.assert_called_once_with("samplers", system.model, device=system.device, rank=2, world_size=4)
+        find.assert_called_once_with(
+            "samplers", system.model, device=system.device, rank=2, world_size=4, allowed_pairs=None
+        )
         self.assertEqual(system._lr_scheduler_epoch_steps, (1, 1))
 
     def test_collects_scan_failure_before_raising(self) -> None:

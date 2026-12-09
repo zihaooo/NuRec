@@ -609,6 +609,20 @@ class TestTrainableRows(unittest.TestCase):
             validate_component_only_trainable_rows(config, False, "last.ckpt", False)
         validate_component_only_trainable_rows(config, False, "last.ckpt", True)
 
+    def test_frames_file_needs_supervised_only(self) -> None:
+        def config(selection: CameraFrameSelection) -> ComponentOnlyConfig:
+            return ComponentOnlyConfig(
+                enabled=True,
+                layers={"background": ComponentOnlyLayerConfig()},
+                camera_supervision=ComponentOnlyCameraSupervisionConfig(
+                    frame_selection=selection, frames_file="frames.json"
+                ),
+            )
+
+        with self.assertRaisesRegex(ValueError, "frames_file requires"):
+            validate_component_only(config(CameraFrameSelection.all_frames), self._layers())
+        validate_component_only(config(CameraFrameSelection.supervised_only), self._layers())
+
     def test_inert_when_component_only_disabled(self) -> None:
         config = ComponentOnlyConfig(
             enabled=False, layers={"background": ComponentOnlyLayerConfig(trainable_rows_file="rows.npz")}

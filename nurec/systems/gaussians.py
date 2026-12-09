@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gc
 import glob
+import json
 import logging
 import os
 
@@ -356,6 +357,18 @@ class GaussiansSystem(BaseSystemSO):
                 "component_only camera frame_selection='supervised_only' currently requires NCORETrainDataset"
             )
         samplers = resolve_supervised_camera_samplers(dataset)
+        allowed_pairs: set[tuple[str, int]] | None = None
+        if component_only.camera_supervision.frames_file is not None:
+            with open(component_only.camera_supervision.frames_file, encoding="utf-8") as f:
+                listed = json.load(f)
+            allowed_pairs = {(str(sensor_id), int(frame)) for sensor_id, frames in listed.items() for frame in frames}
+            reachable = set(samplers.plan.iter_pairs())
+            log.info(
+                "Component-only camera frames_file %s: %d listed (camera, frame) pairs, %d of them training frames",
+                component_only.camera_supervision.frames_file,
+                len(allowed_pairs),
+                len(allowed_pairs & reachable),
+            )
         distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
         rank = torch.distributed.get_rank() if distributed else 0
         world_size = torch.distributed.get_world_size() if distributed else 1
@@ -368,6 +381,7 @@ class GaussiansSystem(BaseSystemSO):
                 device=self.device,
                 rank=rank,
                 world_size=world_size,
+                allowed_pairs=allowed_pairs,
             )
         except Exception as error:
             # Every rank must enter the status collective. Re-raising here can strand healthy

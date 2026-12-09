@@ -378,6 +378,15 @@ class ComponentOnlyCameraSupervisionConfig(BaseConfigSchema):
         default_factory=ComponentOnlySupervisedOnlyConfig,
         description="Controls used only by frame_selection='supervised_only'.",
     )
+    frames_file: Optional[str] = Field(
+        default=None,
+        description=(
+            "With frame_selection='supervised_only': a JSON {camera id: [frame indices]} naming the only (camera, "
+            "frame) pairs that may be eligible, e.g. the frames that see the trainable rows. The training frame set "
+            "(include_frames_file) and the per-frame parameters it sizes (PPISP rows, poses) stay as they are; only "
+            "the sampling is narrowed. Listed pairs outside the training frames are ignored."
+        ),
+    )
 
 
 class ComponentOnlyConfig(BaseConfigSchema):
@@ -611,6 +620,14 @@ def validate_component_only(
         raise ValueError(
             "component_only.camera_supervision.supervised_only."
             "scale_samples_per_epoch_by_frame_selection_fraction requires "
+            "component_only.camera_supervision.frame_selection='supervised_only'"
+        )
+    if (
+        camera_supervision.frames_file is not None
+        and camera_supervision.frame_selection != CameraFrameSelection.supervised_only
+    ):
+        raise ValueError(
+            "component_only.camera_supervision.frames_file requires "
             "component_only.camera_supervision.frame_selection='supervised_only'"
         )
 

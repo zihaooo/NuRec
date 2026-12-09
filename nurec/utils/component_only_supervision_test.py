@@ -186,6 +186,18 @@ class TestFindLocalEligibleCameraPairs(TestCase):
         self.assertTrue(all(call.kwargs["load_rgb"] is False for call in get_camera_data_batch.call_args_list))
         self.assertTrue(all(call.kwargs["load_aux_geometry"] is False for call in get_camera_data_batch.call_args_list))
 
+    def test_skips_pairs_outside_allowed_pairs(self) -> None:
+        bundle, model, _ = _probe_bundle()
+        with mock.patch(
+            "nurec.utils.component_only_supervision.component_camera_supervision_mask",
+            return_value=torch.tensor([True]),
+        ):
+            result = find_local_eligible_camera_pairs(
+                bundle, model, device=torch.device("cpu"), allowed_pairs={("cam", 4), ("cam", 9)}
+            )
+        self.assertEqual(result, [("cam", 4)])
+        self.assertEqual(cast(mock.Mock, bundle.dataset.get_camera_data_batch).call_count, 1)
+
     def test_processes_only_this_rank_shard(self) -> None:
         bundle, model, _ = _probe_bundle()
         with mock.patch(

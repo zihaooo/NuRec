@@ -93,8 +93,12 @@ def find_local_eligible_camera_pairs(
     device: torch.device,
     rank: int = 0,
     world_size: int = 1,
+    allowed_pairs: set[tuple[str, int]] | None = None,
 ) -> list[tuple[str, int]]:
-    """Evaluate this rank's deterministic shard of reachable camera/frame pairs."""
+    """Evaluate this rank's deterministic shard of reachable camera/frame pairs.
+
+    ``allowed_pairs`` (camera_supervision.frames_file) skips every pair outside it before its mask is built.
+    """
     if rank < 0 or world_size <= 0 or rank >= world_size:
         raise ValueError(f"Invalid distributed eligibility shard rank={rank}, world_size={world_size}")
 
@@ -105,6 +109,8 @@ def find_local_eligible_camera_pairs(
     with torch.no_grad():
         for pair_index, (sensor_id, frame_idx) in enumerate(samplers.plan.iter_pairs()):
             if pair_index % world_size != rank:
+                continue
+            if allowed_pairs is not None and (sensor_id, frame_idx) not in allowed_pairs:
                 continue
             frame_range = datasource.camera_frame_ranges[sensor_id]
             unique_sensor_id = datasource.camera_unique_ids[sensor_id].id
