@@ -1090,15 +1090,29 @@ class RoadTopLoss(BaseRenderLoss):
             ],
             dim=-2,
         )
-        m = rot * node.get_scales()[g][:, None, :]
-        cov = m @ m.transpose(1, 2)
-        sxx, sxy, syy, szx, szy = cov[:, 0, 0], cov[:, 0, 1], cov[:, 1, 1], cov[:, 2, 0], cov[:, 2, 1]
+        m = rot * node.get_scales()[g][:, None, :]  # covariance = m m'
+        # The in-plane covariance's determinant as the sum of its squared 2x2 minors (Cauchy-Binet), never negative: in
+        # float32, sxx syy - sxy^2 cancels for needle-thin Gaussians and can come out <= 0, the suspected cause of P03's
+        # first run stopping at step 37,200 on non-finite opacities. A 1 mm floor on the in-plane spread (variance + 1e-6 m^2, far below the 0.2 m
+        # squares) keeps the inverse bounded, and the Mahalanobis distance is clamped to [0, 40] before exp, so neither
+        # the value nor the gradient can overflow.
+        eps = 1e-6
+        a0, a1 = m[:, 0, :], m[:, 1, :]
+        sxx = (a0 * a0).sum(-1) + eps
+        syy = (a1 * a1).sum(-1) + eps
+        sxy = (a0 * a1).sum(-1)
+        szx = (m[:, 2, :] * a0).sum(-1)
+        szy = (m[:, 2, :] * a1).sum(-1)
+        minors = torch.stack(
+            [a0[:, i] * a1[:, j] - a0[:, j] * a1[:, i] for i, j in ((0, 1), (0, 2), (1, 2))], dim=-1
+        )
+        det = (minors * minors).sum(-1) + eps * (sxx + syy - eps)  # det(Sxy + eps I), from the minors
         p = pos[g]
         dx, dy = cx - p[:, 0], cy - p[:, 1]
-        det = (sxx * syy - sxy * sxy).clamp_min(1e-12)
         ux = (syy * dx - sxy * dy) / det
         uy = (-sxy * dx + sxx * dy) / det
-        alpha = (node.get_densities()[g].reshape(-1) * torch.exp(-0.5 * (dx * ux + dy * uy))).clamp(max=0.99)
+        maha = (dx * ux + dy * uy).clamp(0.0, 40.0)
+        alpha = (node.get_densities()[g].reshape(-1) * torch.exp(-0.5 * maha)).clamp(max=0.99)
         height = p[:, 2] + szx * ux + szy * uy
         counted = (height >= zsq - self.solid_depth).to(alpha.dtype).detach()
         log_t = torch.zeros(self.solid_samples, device=dev, dtype=alpha.dtype).index_add(
