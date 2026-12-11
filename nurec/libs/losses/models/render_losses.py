@@ -978,6 +978,26 @@ class RoadTopLoss(BaseRenderLoss):
     map's per-square noise makes a 1 m slope ~1% off). A sheet in the road's plane has sigma_n ~ its thickness; a level
     one over a slope of mismatch m has sigma_n ~ m x its length. A Gaussian lowers it by tilting into the road's plane
     or by shrinking.
+
+    The two terms below (2026-12-11, the user's road fix test on P03 and P12) target what _wd6cop's coplanar road showed
+    from straight above: 17% of the mapped road's visible height more than 5 cm under the LiDAR, because too few faint
+    Gaussians covered those squares (opacity 0.3 by 3 cm under the road, against 0.9 elsewhere) while a layer of small,
+    flat, fairly opaque sheets 1-60 m under the road carried their colour for the cameras' low views. The loss above
+    only limits the road from above, so nothing kept the surface solid.
+
+    ``lambdas.below`` > 0: each constrained Gaussian centred more than ``lambdas.below_depth`` m (default 0.2) under its
+    square's road height is charged ``below`` x its opacity (in the same mean as the terms above), so nothing under the
+    road can show through it and the road's colour has to sit on the surface.
+
+    ``lambdas.solid`` > 0: ``lambdas.solid_samples`` random road squares per step (default 4096) must each reach
+    ``lambdas.solid_target`` opacity (default 0.95), seen from straight above, by ``lambdas.solid_depth`` m (default
+    0.03) under their road height; the term is ``solid`` x the mean shortfall. A square's opacity is composited from the
+    constrained Gaussians centred within ``lambdas.solid_radius`` m (default 2): alpha = opacity x exp(-0.5 d' Sxy^-1 d)
+    at the square's centre (capped at 0.99), counted where the Gaussian's height there, mu_z + S_z,xy Sxy^-1 d, is not
+    below that depth (column_fog.py's vertical ray). Gradients reach opacities, positions, scales and rotations.
+    Wide Gaussians centred farther away are left out, so the term sees a little less opacity than a full vertical ray:
+    on _wd6cop's P03, 0.596 against 0.620 at 2 m (0.578 at 1 m); with the same cut it matches an independent numpy ray to
+    2e-6 (pipeline reconstruction/dev/road_solid_check.py).
     """
 
     supported_model_types = (GaussiansComposite,)
@@ -1015,6 +1035,76 @@ class RoadTopLoss(BaseRenderLoss):
             gx, gy = road_slope_map(surface["z"], self.cell, float(lambdas.get("coplanar_window", 3.0)))
             self._grad_cpu = torch.from_numpy(np.stack([gx, gy]).astype(np.float32))
         self._grad: Optional[torch.Tensor] = None
+        # below > 0 / solid > 0 (2026-12-11): nothing visible under the road / a solid road surface (see the docstring)
+        self.below = float(lambdas.get("below", 0.0))
+        self.below_depth = float(lambdas.get("below_depth", 0.2))
+        self.solid = float(lambdas.get("solid", 0.0))
+        self.solid_target = float(lambdas.get("solid_target", 0.95))
+        self.solid_depth = float(lambdas.get("solid_depth", 0.03))
+        self.solid_samples = int(lambdas.get("solid_samples", 4096))
+        self.solid_radius = float(lambdas.get("solid_radius", 2.0))
+        self._road_sq: Optional[torch.Tensor] = None
+
+    def _solid_shortfall(
+        self, node, pos: torch.Tensor, sel: torch.Tensor, ix: torch.Tensor, iy: torch.Tensor
+    ) -> torch.Tensor:
+        """Mean shortfall below solid_target of the opacity that solid_samples random road squares reach, from straight
+        above, by solid_depth m under their road height (see the docstring)."""
+        dev = pos.device
+        if self._road_sq is None or self._road_sq.device != dev:
+            self._road_sq = torch.nonzero(torch.isfinite(self._z).flatten()).squeeze(1)
+        nsq = self.nx * self.ny
+        with torch.no_grad():
+            cand = torch.nonzero(sel).squeeze(1)
+            cid = iy[cand] * self.nx + ix[cand]
+            order = torch.argsort(cid)
+            cand, cid = cand[order], cid[order]
+            count = torch.bincount(cid, minlength=nsq)
+            start = torch.cumsum(count, 0) - count
+            sq = self._road_sq[torch.randint(len(self._road_sq), (self.solid_samples,), device=dev)]
+            sj, si = sq // self.nx, sq % self.nx
+            r = int(-(-self.solid_radius // self.cell))
+            off = torch.arange(-r, r + 1, device=dev)
+            oy, ox = torch.meshgrid(off, off, indexing="ij")
+            nj = sj[:, None] + oy.reshape(1, -1)
+            ni = si[:, None] + ox.reshape(1, -1)
+            inside = (nj >= 0) & (nj < self.ny) & (ni >= 0) & (ni < self.nx)
+            c = (nj * self.nx + ni).clamp(0, nsq - 1)
+            n = torch.where(inside, count[c], torch.zeros_like(c)).reshape(-1)
+            s0 = start[c].reshape(-1)
+            smp = torch.arange(self.solid_samples, device=dev)[:, None].expand_as(c).reshape(-1)
+            rep = torch.repeat_interleave(torch.arange(len(n), device=dev), n)
+            within = torch.arange(len(rep), device=dev) - torch.repeat_interleave(torch.cumsum(n, 0) - n, n)
+            g = cand[s0[rep] + within]  # the Gaussian of each (square, Gaussian) pair
+            ps = smp[rep]  # the sampled square of each pair
+            cx = self.x0 + (si[ps].to(pos.dtype) + 0.5) * self.cell
+            cy = self.y0 + (sj[ps].to(pos.dtype) + 0.5) * self.cell
+            zsq = self._z[sj[ps], si[ps]].to(pos.dtype)
+        q = torch.nn.functional.normalize(node.get_rotations("wxyz")[g], dim=-1)
+        w, x, y, z = q.unbind(-1)
+        rot = torch.stack(
+            [
+                torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], dim=-1),
+                torch.stack([2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], dim=-1),
+                torch.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], dim=-1),
+            ],
+            dim=-2,
+        )
+        m = rot * node.get_scales()[g][:, None, :]
+        cov = m @ m.transpose(1, 2)
+        sxx, sxy, syy, szx, szy = cov[:, 0, 0], cov[:, 0, 1], cov[:, 1, 1], cov[:, 2, 0], cov[:, 2, 1]
+        p = pos[g]
+        dx, dy = cx - p[:, 0], cy - p[:, 1]
+        det = (sxx * syy - sxy * sxy).clamp_min(1e-12)
+        ux = (syy * dx - sxy * dy) / det
+        uy = (-sxy * dx + sxx * dy) / det
+        alpha = (node.get_densities()[g].reshape(-1) * torch.exp(-0.5 * (dx * ux + dy * uy))).clamp(max=0.99)
+        height = p[:, 2] + szx * ux + szy * uy
+        counted = (height >= zsq - self.solid_depth).to(alpha.dtype).detach()
+        log_t = torch.zeros(self.solid_samples, device=dev, dtype=alpha.dtype).index_add(
+            0, ps, torch.log1p(-alpha) * counted
+        )
+        return torch.relu(self.solid_target - (1 - torch.exp(log_t))).mean()
 
     def _bilinear_z(self, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
         """Road height at each centre, bilinear between square centres; neighbours off the map or off the road (NaN)
@@ -1091,10 +1181,16 @@ class RoadTopLoss(BaseRenderLoss):
             normal = torch.nn.functional.normalize(torch.cat([-g, torch.ones_like(g[:, :1])], dim=-1), dim=-1)
             sigma_n = sigma_along(q, node.get_scales()[sel], normal)
             penalty = penalty + self.coplanar * torch.relu(self.k_sigma * sigma_n - tol)
+        value = penalty.mean()
+        if self.below > 0:
+            deep = (pos[sel, 2] < road_z[sel] - self.below_depth).to(pos.dtype)
+            value = value + self.below * (node.get_densities()[sel].reshape(-1) * deep).sum() / penalty.numel()
+        if self.solid > 0:
+            value = value + self.solid * self._solid_shortfall(node, pos, sel, ix, iy)
         return LossReturn(
             name=self.name,
             lambda_=self.lambda_,
-            value=penalty.mean().reshape(1),
+            value=value.reshape(1),
             reduce_fn=self.reduce_fn,
         )
 
