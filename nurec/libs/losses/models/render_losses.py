@@ -993,8 +993,12 @@ class RoadTopLoss(BaseRenderLoss):
     ``lambdas.solid_target`` opacity (default 0.95), seen from straight above, by ``lambdas.solid_depth`` m (default
     0.03) under their road height; the term is ``solid`` x the mean shortfall. A square's opacity is composited from the
     constrained Gaussians centred within ``lambdas.solid_radius`` m (default 2): alpha = opacity x exp(-0.5 d' Sxy^-1 d)
-    at the square's centre (capped at 0.99), counted where the Gaussian's height there, mu_z + S_z,xy Sxy^-1 d, is not
-    below that depth (column_fog.py's vertical ray). Gradients reach opacities, positions, scales and rotations.
+    at the square's centre (capped at 0.99), counted where the Gaussian's height there, mu_z + S_z,xy Sxy^-1 d, lies
+    between that depth and ``lambdas.solid_top`` m (default 0.02) over the road height (column_fog.py's vertical ray).
+    Gradients reach opacities, positions, scales and rotations. Before solid_top (11 Dec, P03 and P12 with solid 0.1)
+    every height above the depth counted, up to road_top's band, and the optimiser met the target with an opaque lid
+    14 cm (P03) and 49 cm (P12) over the road at -0.69 / -0.58 dB pose-aligned held-out: the term asked for opacity,
+    not for opacity at the road's height.
     Wide Gaussians centred farther away are left out, so the term sees a little less opacity than a full vertical ray:
     on _wd6cop's P03, 0.596 against 0.620 at 2 m (0.578 at 1 m); with the same cut it matches an independent numpy ray to
     2e-6 (pipeline reconstruction/dev/road_solid_check.py).
@@ -1041,6 +1045,7 @@ class RoadTopLoss(BaseRenderLoss):
         self.solid = float(lambdas.get("solid", 0.0))
         self.solid_target = float(lambdas.get("solid_target", 0.95))
         self.solid_depth = float(lambdas.get("solid_depth", 0.03))
+        self.solid_top = float(lambdas.get("solid_top", 0.02))
         self.solid_samples = int(lambdas.get("solid_samples", 4096))
         self.solid_radius = float(lambdas.get("solid_radius", 2.0))
         self._road_sq: Optional[torch.Tensor] = None
@@ -1049,7 +1054,7 @@ class RoadTopLoss(BaseRenderLoss):
         self, node, pos: torch.Tensor, sel: torch.Tensor, ix: torch.Tensor, iy: torch.Tensor
     ) -> torch.Tensor:
         """Mean shortfall below solid_target of the opacity that solid_samples random road squares reach, from straight
-        above, by solid_depth m under their road height (see the docstring)."""
+        above, between solid_depth m under and solid_top m over their road height (see the docstring)."""
         dev = pos.device
         if self._road_sq is None or self._road_sq.device != dev:
             self._road_sq = torch.nonzero(torch.isfinite(self._z).flatten()).squeeze(1)
@@ -1114,7 +1119,7 @@ class RoadTopLoss(BaseRenderLoss):
         maha = (dx * ux + dy * uy).clamp(0.0, 40.0)
         alpha = (node.get_densities()[g].reshape(-1) * torch.exp(-0.5 * maha)).clamp(max=0.99)
         height = p[:, 2] + szx * ux + szy * uy
-        counted = (height >= zsq - self.solid_depth).to(alpha.dtype).detach()
+        counted = ((height >= zsq - self.solid_depth) & (height <= zsq + self.solid_top)).to(alpha.dtype).detach()
         log_t = torch.zeros(self.solid_samples, device=dev, dtype=alpha.dtype).index_add(
             0, ps, torch.log1p(-alpha) * counted
         )
