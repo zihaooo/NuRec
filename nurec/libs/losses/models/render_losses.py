@@ -999,6 +999,13 @@ class RoadTopLoss(BaseRenderLoss):
     every height above the depth counted, up to road_top's band, and the optimiser met the target with an opaque lid
     14 cm (P03) and 49 cm (P12) over the road at -0.69 / -0.58 dB pose-aligned held-out: the term asked for opacity,
     not for opacity at the road's height.
+
+    ``lambdas.clear`` > 0 (needs solid > 0; 12 Dec, the night test of solid_top): the same rays must also stay clear
+    above the band. The term adds ``clear`` x the mean opacity the sampled squares collect from the constrained
+    Gaussians whose height there is more than solid_top over the road. With solid_top alone (P03, solid 0.05 with
+    below 1), the band became solid but an opaque layer formed 13.5 cm over it (86% of the road with >= 30 % opacity
+    more than 6 cm up; -0.89 dB): the band term rewarded tilted or thick sheets wherever they dipped into the band and
+    nothing charged them above it.
     Wide Gaussians centred farther away are left out, so the term sees a little less opacity than a full vertical ray:
     on _wd6cop's P03, 0.596 against 0.620 at 2 m (0.578 at 1 m); with the same cut it matches an independent numpy ray to
     2e-6 (pipeline reconstruction/dev/road_solid_check.py).
@@ -1046,6 +1053,7 @@ class RoadTopLoss(BaseRenderLoss):
         self.solid_target = float(lambdas.get("solid_target", 0.95))
         self.solid_depth = float(lambdas.get("solid_depth", 0.03))
         self.solid_top = float(lambdas.get("solid_top", 0.02))
+        self.clear = float(lambdas.get("clear", 0.0))
         self.solid_samples = int(lambdas.get("solid_samples", 4096))
         self.solid_radius = float(lambdas.get("solid_radius", 2.0))
         self._road_sq: Optional[torch.Tensor] = None
@@ -1123,7 +1131,14 @@ class RoadTopLoss(BaseRenderLoss):
         log_t = torch.zeros(self.solid_samples, device=dev, dtype=alpha.dtype).index_add(
             0, ps, torch.log1p(-alpha) * counted
         )
-        return torch.relu(self.solid_target - (1 - torch.exp(log_t))).mean()
+        value = torch.relu(self.solid_target - (1 - torch.exp(log_t))).mean()
+        if self.clear > 0:  # the opacity each sampled square collects above the band
+            above = (height > zsq + self.solid_top).to(alpha.dtype).detach()
+            log_a = torch.zeros(self.solid_samples, device=dev, dtype=alpha.dtype).index_add(
+                0, ps, torch.log1p(-alpha) * above
+            )
+            value = value + (self.clear / self.solid) * (1 - torch.exp(log_a)).mean()
+        return value
 
     def _bilinear_z(self, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
         """Road height at each centre, bilinear between square centres; neighbours off the map or off the road (NaN)
