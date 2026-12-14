@@ -592,6 +592,10 @@ cc_library(
 http_archive(
     name = "slang_x86_64",
     build_file = "//deps/slang:slang.BUILD",
+    # TensorView's byte offsets were 32-bit products: rows past 4 GiB / row bytes of one tensor wrapped
+    # (deps/slang/tensorview-64bit-offsets.patch says where it hit). x86_64 only: no aarch64 build here.
+    patch_strip = 1,
+    patches = ["//deps/slang:tensorview-64bit-offsets.patch"],
     sha256 = "d0a0540d24d7d2b3ef13d5a9ddb0397c7d1e882cefd13b43c70591d4d6a4071f",
     urls = ["file:///opt/nvidia/nurec-build-deps/archives/slang-2026.4-pr11040-linux-x86_64.tar.gz"],
 )

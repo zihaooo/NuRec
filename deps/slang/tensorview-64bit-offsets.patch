@@ -1,0 +1,197 @@
+Widen every TensorView offset product to 64 bits before it is formed.
+
+TensorView keeps its strides in bytes as uint32_t, and every data_ptr_at / load / store computed
+strides[k] * index in 32 bits, so the byte offset wrapped at 4 GiB even where it was then stored in a
+uint64_t. A tensor whose rows are wide enough crosses that inside one render: NuRec's collector copies
+features_specular ([N, 45] float, 180-byte rows) through TensorView, and rows at or past
+2^32 / 180 = 23,860,929 of one layer read and wrote wrapped addresses (a 24.26M-Gaussian merged
+background layer rendered wrong view-dependent colour on its last ~398k Gaussians, 2026-12-14).
+The strides stay uint32_t, so the struct layout the host fills is unchanged; each product is widened
+at its use. Not yet filed upstream; drop once Slang widens these products itself.
+
+Modified by the mcity-rec project, 2026 (statement of changes, Apache-2.0 section 4(b)): this patch
+changes include/slang-cuda-prelude.h of the Slang v2026.4 (pr11040) archive NuRec 26.10 pins.
+
+diff --git a/include/slang-cuda-prelude.h b/include/slang-cuda-prelude.h
+--- a/include/slang-cuda-prelude.h
++++ b/include/slang-cuda-prelude.h
+@@ -5876,29 +5876,29 @@
+     template<typename T>
+     __device__ T* data_ptr_at(uint32_t index)
+     {
+-        uint64_t offset = strides[0] * index;
++        uint64_t offset = uint64_t(strides[0]) * index;
+         return reinterpret_cast<T*>(data + offset);
+     }
+ 
+     template<typename T>
+     __device__ T* data_ptr_at(uint2 index)
+     {
+-        uint64_t offset = strides[0] * index.x + strides[1] * index.y;
++        uint64_t offset = uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y;
+         return reinterpret_cast<T*>(data + offset);
+     }
+ 
+     template<typename T>
+     __device__ T* data_ptr_at(uint3 index)
+     {
+-        uint64_t offset = strides[0] * index.x + strides[1] * index.y + strides[2] * index.z;
++        uint64_t offset = uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z;
+         return reinterpret_cast<T*>(data + offset);
+     }
+ 
+     template<typename T>
+     __device__ T* data_ptr_at(uint4 index)
+     {
+-        uint64_t offset = strides[0] * index.x + strides[1] * index.y + strides[2] * index.z +
+-                          strides[3] * index.w;
++        uint64_t offset = uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z +
++                          uint64_t(strides[3]) * index.w;
+         return reinterpret_cast<T*>(data + offset);
+     }
+ 
+@@ -5908,7 +5908,7 @@
+         uint64_t offset = 0;
+         for (unsigned int i = 0; i < N; ++i)
+         {
+-            offset += strides[i] * index[i];
++            offset += uint64_t(strides[i]) * index[i];
+         }
+         return reinterpret_cast<T*>(data + offset);
+     }
+@@ -5916,48 +5916,48 @@
+     template<typename T>
+     __device__ T& load(uint32_t x)
+     {
+-        return *reinterpret_cast<T*>(data + strides[0] * x);
++        return *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x);
+     }
+     template<typename T>
+     __device__ T& load(uint32_t x, uint32_t y)
+     {
+-        return *reinterpret_cast<T*>(data + strides[0] * x + strides[1] * y);
++        return *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y);
+     }
+     template<typename T>
+     __device__ T& load(uint2 index)
+     {
+-        return *reinterpret_cast<T*>(data + strides[0] * index.x + strides[1] * index.y);
++        return *reinterpret_cast<T*>(data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y);
+     }
+     template<typename T>
+     __device__ T& load(uint32_t x, uint32_t y, uint32_t z)
+     {
+-        return *reinterpret_cast<T*>(data + strides[0] * x + strides[1] * y + strides[2] * z);
++        return *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y + uint64_t(strides[2]) * z);
+     }
+     template<typename T>
+     __device__ T& load(uint3 index)
+     {
+         return *reinterpret_cast<T*>(
+-            data + strides[0] * index.x + strides[1] * index.y + strides[2] * index.z);
++            data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z);
+     }
+     template<typename T>
+     __device__ T& load(uint32_t x, uint32_t y, uint32_t z, uint32_t w)
+     {
+         return *reinterpret_cast<T*>(
+-            data + strides[0] * x + strides[1] * y + strides[2] * z + strides[3] * w);
++            data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y + uint64_t(strides[2]) * z + uint64_t(strides[3]) * w);
+     }
+     template<typename T>
+     __device__ T& load(uint4 index)
+     {
+         return *reinterpret_cast<T*>(
+-            data + strides[0] * index.x + strides[1] * index.y + strides[2] * index.z +
+-            strides[3] * index.w);
++            data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z +
++            uint64_t(strides[3]) * index.w);
+     }
+     template<typename T>
+     __device__ T& load(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3, uint32_t i4)
+     {
+         return *reinterpret_cast<T*>(
+-            data + strides[0] * i0 + strides[1] * i1 + strides[2] * i2 + strides[3] * i3 +
+-            strides[4] * i4);
++            data + uint64_t(strides[0]) * i0 + uint64_t(strides[1]) * i1 + uint64_t(strides[2]) * i2 + uint64_t(strides[3]) * i3 +
++            uint64_t(strides[4]) * i4);
+     }
+ 
+     // Generic version of load
+@@ -5967,7 +5967,7 @@
+         uint64_t offset = 0;
+         for (unsigned int i = 0; i < N; ++i)
+         {
+-            offset += strides[i] * index[i];
++            offset += uint64_t(strides[i]) * index[i];
+         }
+         return *reinterpret_cast<T*>(data + offset);
+     }
+@@ -5975,48 +5975,48 @@
+     template<typename T>
+     __device__ void store(uint32_t x, T val)
+     {
+-        *reinterpret_cast<T*>(data + strides[0] * x) = val;
++        *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x) = val;
+     }
+     template<typename T>
+     __device__ void store(uint32_t x, uint32_t y, T val)
+     {
+-        *reinterpret_cast<T*>(data + strides[0] * x + strides[1] * y) = val;
++        *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y) = val;
+     }
+     template<typename T>
+     __device__ void store(uint2 index, T val)
+     {
+-        *reinterpret_cast<T*>(data + strides[0] * index.x + strides[1] * index.y) = val;
++        *reinterpret_cast<T*>(data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y) = val;
+     }
+     template<typename T>
+     __device__ void store(uint32_t x, uint32_t y, uint32_t z, T val)
+     {
+-        *reinterpret_cast<T*>(data + strides[0] * x + strides[1] * y + strides[2] * z) = val;
++        *reinterpret_cast<T*>(data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y + uint64_t(strides[2]) * z) = val;
+     }
+     template<typename T>
+     __device__ void store(uint3 index, T val)
+     {
+         *reinterpret_cast<T*>(
+-            data + strides[0] * index.x + strides[1] * index.y + strides[2] * index.z) = val;
++            data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z) = val;
+     }
+     template<typename T>
+     __device__ void store(uint32_t x, uint32_t y, uint32_t z, uint32_t w, T val)
+     {
+         *reinterpret_cast<T*>(
+-            data + strides[0] * x + strides[1] * y + strides[2] * z + strides[3] * w) = val;
++            data + uint64_t(strides[0]) * x + uint64_t(strides[1]) * y + uint64_t(strides[2]) * z + uint64_t(strides[3]) * w) = val;
+     }
+     template<typename T>
+     __device__ void store(uint4 index, T val)
+     {
+         *reinterpret_cast<T*>(
+-            data + strides[0] * index.x + strides[1] * index.y + strides[2] * index.z +
+-            strides[3] * index.w) = val;
++            data + uint64_t(strides[0]) * index.x + uint64_t(strides[1]) * index.y + uint64_t(strides[2]) * index.z +
++            uint64_t(strides[3]) * index.w) = val;
+     }
+     template<typename T>
+     __device__ void store(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3, uint32_t i4, T val)
+     {
+         *reinterpret_cast<T*>(
+-            data + strides[0] * i0 + strides[1] * i1 + strides[2] * i2 + strides[3] * i3 +
+-            strides[4] * i4) = val;
++            data + uint64_t(strides[0]) * i0 + uint64_t(strides[1]) * i1 + uint64_t(strides[2]) * i2 + uint64_t(strides[3]) * i3 +
++            uint64_t(strides[4]) * i4) = val;
+     }
+ 
+     // Generic version
+@@ -6026,7 +6026,7 @@
+         uint64_t offset = 0;
+         for (unsigned int i = 0; i < N; ++i)
+         {
+-            offset += strides[i] * index[i];
++            offset += uint64_t(strides[i]) * index[i];
+         }
+         *reinterpret_cast<T*>(data + offset) = val;
+     }
