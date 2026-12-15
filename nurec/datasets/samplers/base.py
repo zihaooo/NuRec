@@ -94,8 +94,6 @@ class BaseFrameSampler(ABC):
     These can be sampled randomly, or biased based on some probability distribution (e.g. error maps)"""
 
     FRAME_SAMPLER_VARIANTS: dict[str, Type[BaseFrameSampler]] = {}
-    # True when training_frame_mask accepts a ``sensor_id`` keyword (per-sensor frame sets)
-    TRAINING_FRAME_MASK_PER_SENSOR = False
 
     @staticmethod
     def register_to_frame_sampler_factory(name: str, cls: Type[BaseFrameSampler]) -> None:
@@ -192,7 +190,11 @@ class BaseFrameSampler(ABC):
             # a training frame (identity mapping semantics).
             return np.ones(n_frames, dtype=np.bool_)
         sampler_cls = BaseFrameSampler.FRAME_SAMPLER_VARIANTS[name]
-        if sampler_cls.TRAINING_FRAME_MASK_PER_SENSOR:
+        # the coverage sampler's mask takes the sensor (its include_frames_file lists frames per sensor); imported
+        # here because holdout imports this module
+        from nurec.datasets.samplers.holdout import CoverageFrameSampler
+
+        if issubclass(sampler_cls, CoverageFrameSampler):
             return sampler_cls.training_frame_mask(sampler_config, n_frames, sensor_id=sensor_id)
         return sampler_cls.training_frame_mask(sampler_config, n_frames)
 

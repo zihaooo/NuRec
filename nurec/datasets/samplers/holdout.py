@@ -453,9 +453,6 @@ class CoverageFrameSampler(BaseFrameSampler):
     which is correct precisely because the single sensor is drawn every step.
     """
 
-    # training_frame_mask takes the sensor id (for include_frames_file); see BaseFrameSampler.group_training_frame_mask
-    TRAINING_FRAME_MASK_PER_SENSOR = True
-
     def __init__(self, config: DictConfig, dataset: NCORETrainDataset):
         super().__init__(config, dataset)
         # Hold-out params are all optional here (coverage may run over all frames); validate the pair now.

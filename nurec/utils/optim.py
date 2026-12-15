@@ -748,10 +748,11 @@ class WarmupExponentialLR(LRScheduler):
         ramp = min(t, self.warmup_steps) / self.warmup_steps
         return (self.start_factor + (1.0 - self.start_factor) * ramp) * self.gamma**t
 
-    def get_lr(self) -> list[float]:
+    # float | Tensor, as torch's LRScheduler.get_lr: base_lrs may hold tensors
+    def get_lr(self) -> list[float | torch.Tensor]:
         return [base_lr * self._factor(self.last_epoch) for base_lr in self.base_lrs]
 
-    def _get_closed_form_lr(self) -> list[float]:
+    def _get_closed_form_lr(self) -> list[float | torch.Tensor]:
         return self.get_lr()
 
 
