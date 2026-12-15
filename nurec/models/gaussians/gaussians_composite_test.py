@@ -1695,6 +1695,7 @@ class TestGaussiansCompositeGather(unittest.TestCase):
             patch.object(gaussians_composite_module, "_discard_layer_count_gather") as discard_counts,
             patch.object(composite, "_apply_component_only_background_scope"),
             patch.object(composite, "_apply_component_only_background_hooks"),
+            patch.object(composite, "_apply_component_only_trainable_rows"),  # mcity's hook
             patch.object(composite, "_apply_component_only_frozen_tracks"),
             patch.object(composite, "_apply_component_only_freeze"),
         ):

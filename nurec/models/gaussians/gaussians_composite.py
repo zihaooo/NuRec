@@ -3908,11 +3908,16 @@ class GaussiansComposite(BaseModel, CompositeModel):
                         out.rendered_cam.rgb[inactive] = 0.0
 
         # The ground fill (applied after post-processing) needs the image as it was before post-processing. It
-        # paints one camera's road colour, so it runs only on renders of a single view.
-        single_view = batch.rendering is None or batch.rendering.camera is None or batch.rendering.camera.b == 1
-        ground_fill_background = (
-            self._ground_fill_background() if render_background and not is_training_batch and single_view else None
-        )
+        # paints one camera's road colour, so it runs only on renders of a single view. The view count is read only
+        # when a ground colour is set, so with the fill off this reads nothing upstream's path does not.
+        ground_fill_background = self._ground_fill_background() if render_background and not is_training_batch else None
+        if (
+            ground_fill_background is not None
+            and batch.rendering is not None
+            and batch.rendering.camera is not None
+            and batch.rendering.camera.b > 1
+        ):
+            ground_fill_background = None
         ground_fill_pre_pp_rgb = (
             out.rendered_cam.rgb.detach().clone()
             if ground_fill_background is not None and out.rendered_cam is not None and out.rendered_cam.rgb is not None
