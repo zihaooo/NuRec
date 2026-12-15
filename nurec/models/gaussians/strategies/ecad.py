@@ -44,7 +44,7 @@ from nurec.models.gaussians.gaussians_model import BaseGaussianModel
 from nurec.models.gaussians.renderers import ECAD_RENDER_STATE
 from nurec.models.gaussians.strategies.base import BaseGaussianStrategy
 from nurec.models.gaussians.strategies.gsplat_mcmc_adapter import _apply_and_publish, _build_owners
-from nurec.models.gaussians.strategies.mcmc import MCMCStrategy
+from nurec.models.gaussians.strategies.mcmc import BaseOrdinaryMCMCStrategy
 from nurec.models.gaussians.strategies.selected_gaussian_nodes import SelectedGaussianNodes
 from nurec.models.nn_extensions import TypedModuleDict
 from nurec.utils.batch import DataAndRenderingBatch
@@ -98,7 +98,7 @@ def _quat_to_rotmat(quats: torch.Tensor) -> torch.Tensor:
     ).reshape(-1, 3, 3)
 
 
-class ECADStrategy(MCMCStrategy):
+class ECADStrategy(BaseOrdinaryMCMCStrategy):
     """Efficient Confidence-Aware Densification; see the module docstring."""
 
     config: ECADStrategyConfig
@@ -233,7 +233,7 @@ class ECADStrategy(MCMCStrategy):
         ssim_probe, weight_probe = state.ssim_probe, state.weight_probe
         radii, conics, opacities, origin = state.radii, state.conics, state.opacities, state.ray_origin
         state.clear()
-        if ssim_probe is None or radii is None:
+        if ssim_probe is None or weight_probe is None or radii is None:  # capture sets both probes
             return
         layers = self._ecad_layers(gaussians_nodes)
         if not layers:
