@@ -313,6 +313,9 @@ def test_sequential_dataset_resolves_absolute_camera_groups(monkeypatch) -> None
         val_lidar=False,
         val_sensor_transl_delta_m=None,
         val_sensor_rot_delta_deg=None,
+        # mcity's validation fields, at their NCoreDatasetConfig defaults
+        val_load_rgb=True,
+        val_camera_frames_file=None,
     )
 
     def initialize_base_dataset(self: NCOREDataset, datasource: Any, config: Any, split: str) -> None:
