@@ -797,22 +797,24 @@ class GaussiansComposite(BaseModel, CompositeModel):
                 n_training_frames_per_lidar=[],
             )
             # PPISP's render-time per-frame option (heldout_params) needs the frame bookkeeping, which lives
-            # on the NCORE datasource (inside the DataSourceSummary the model is built with, when it has one)
-            frame_source = getattr(datasource, "datasource", None) or datasource
-            if hasattr(post_processing, "set_camera_frame_mapping") and hasattr(
-                frame_source, "camera_linear_start_frame_indices"
-            ):
-                ranges = [
-                    (
-                        frame_source.camera_linear_start_frame_indices[camera_id],
-                        frame_source.camera_linear_start_frame_indices[camera_id]
-                        + len(frame_source.camera_frame_ranges[camera_id]),
+            # on the NCORE datasource inside the DataSourceSummary (None when built from a checkpoint's summary)
+            frame_source = datasource.datasource
+            if isinstance(post_processing, PPISPPostProcessing) and frame_source is not None:
+                # local import, as in the component-only mask setup below (nurec.datasets.ncore is heavy)
+                from nurec.datasets.ncore import NCOREDataSource
+
+                if isinstance(frame_source, NCOREDataSource):
+                    ranges = [
+                        (
+                            frame_source.camera_linear_start_frame_indices[camera_id],
+                            frame_source.camera_linear_start_frame_indices[camera_id]
+                            + len(frame_source.camera_frame_ranges[camera_id]),
+                        )
+                        for camera_id in frame_source.camera_frame_ranges
+                    ]
+                    post_processing.set_camera_frame_mapping(
+                        frame_source.get_global_to_training_camera_frame_mapping(), ranges
                     )
-                    for camera_id in frame_source.camera_frame_ranges
-                ]
-                post_processing.set_camera_frame_mapping(
-                    frame_source.get_global_to_training_camera_frame_mapping(), ranges
-                )
             post_processings.append(post_processing)
 
         self.gaussians_nodes = TypedModuleDict(gaussians_nodes)

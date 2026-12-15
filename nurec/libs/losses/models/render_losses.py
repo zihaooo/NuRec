@@ -1022,11 +1022,12 @@ class RoadTopLoss(BaseRenderLoss):
             self._grad_cpu = torch.from_numpy(np.stack([gx, gy]).astype(np.float32))
         self._grad: Optional[torch.Tensor] = None
 
-    def _bilinear_z(self, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
-        """Road height at each centre, bilinear between square centres; neighbours off the map or off the road (NaN)
-        are left out and the weights renormalised (the containing square always weighs >= 1/4, so a Gaussian over a road
-        square always gets a height). With bilinear_max_step > 0, neighbours more than that above or below the containing
-        square's height ``zc`` are left out too."""
+    def _bilinear_z(self, zmap: torch.Tensor, pos: torch.Tensor, zc: torch.Tensor) -> torch.Tensor:
+        """Road height (from ``zmap``, the height map on ``pos``'s device) at each centre, bilinear between square
+        centres; neighbours off the map or off the road (NaN) are left out and the weights renormalised (the
+        containing square always weighs >= 1/4, so a Gaussian over a road square always gets a height). With
+        bilinear_max_step > 0, neighbours more than that above or below the containing square's height ``zc`` are
+        left out too."""
         u = (pos[:, 0] - self.x0) / self.cell - 0.5
         v = (pos[:, 1] - self.y0) / self.cell - 0.5
         i0 = torch.floor(u).long()
@@ -1040,7 +1041,7 @@ class RoadTopLoss(BaseRenderLoss):
             jj = j0 + dj
             ok = (ii >= 0) & (ii < self.nx) & (jj >= 0) & (jj < self.ny)
             zz = torch.full_like(u, float("nan"))
-            zz[ok] = self._z[jj[ok], ii[ok]].to(zz.dtype)
+            zz[ok] = zmap[jj[ok], ii[ok]].to(zz.dtype)
             good = torch.isfinite(zz)
             if self.bilinear_max_step > 0:
                 good = good & ((zz - zc).abs() <= self.bilinear_max_step)
@@ -1068,10 +1069,11 @@ class RoadTopLoss(BaseRenderLoss):
             road_z = torch.full_like(pos[:, 0], float("nan"))
             road_z[inside] = self._z[iy[inside], ix[inside]]
             if self.bilinear:
-                road_z = torch.where(torch.isfinite(road_z), self._bilinear_z(pos, road_z), road_z)
+                road_z = torch.where(torch.isfinite(road_z), self._bilinear_z(self._z, pos, road_z), road_z)
             sel = torch.isfinite(road_z) & (pos[:, 2] - road_z <= self.band)
         if not bool(sel.any()):
             return None
+        tol: torch.Tensor | float
         if self._tol_cpu is not None:
             if self._tolmap is None or self._tolmap.device != pos.device:
                 self._tolmap = self._tol_cpu.to(pos.device)
@@ -1092,7 +1094,7 @@ class RoadTopLoss(BaseRenderLoss):
             penalty = torch.relu(top - road_z[sel] - tol)
         if self.coplanar > 0:
             if self._grad is None or self._grad.device != pos.device:
-                self._grad = unpack_optional(self._grad_cpu, "coplanar needs the slope map").to(pos.device)
+                self._grad = unpack_optional(self._grad_cpu, msg="coplanar needs the slope map").to(pos.device)
             g = self._grad[:, iy[sel], ix[sel]].T  # [N, 2]: the road's dz/dx, dz/dy under each centre
             normal = torch.nn.functional.normalize(torch.cat([-g, torch.ones_like(g[:, :1])], dim=-1), dim=-1)
             sigma_n = sigma_along(q, node.get_scales()[sel], normal)
