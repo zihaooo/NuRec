@@ -601,7 +601,9 @@ class TestTrainableRows(unittest.TestCase):
             validate_component_only_trainable_rows(config, True, None, False)
         validate_component_only_trainable_rows(config, False, None, False)
         # A parameter-only restriction is row-order independent, so the reorder is harmless.
-        validate_component_only_trainable_rows(self._config(trainable_parameters=["features_albedo"]), True, None, False)
+        validate_component_only_trainable_rows(
+            self._config(trainable_parameters=["features_albedo"]), True, None, False
+        )
 
     def test_full_resume_rejected(self) -> None:
         config = self._config(trainable_parameters=["features_albedo"])

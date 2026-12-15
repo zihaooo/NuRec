@@ -367,14 +367,20 @@ class RigCalib(BaseCalib):
             n_rows = int(camera_view_geometry.T_sensor_world_startend_allviews.shape[0])
             row_camera = torch.zeros(n_rows, dtype=torch.int64)
             for cam_idx, frame_range in enumerate(ranges.values()):
-                row_camera[frame_range.start:frame_range.stop] = cam_idx
+                row_camera[frame_range.start : frame_range.stop] = cam_idx
             self.image_pose = ImagePoseResiduals(n_rows, row_camera, math.radians(ip.max_rotation_degrees))
             self.image_pose_trained = nn.Buffer(torch.zeros(n_rows, dtype=torch.bool), persistent=False)
             log.info(
                 "image pose: per-image camera rotation on %d camera frames (%d cameras), bound %.3f deg, lr %g from "
                 "step %d, prior %g x (w / %.3f deg)^2, per-camera mean %g",
-                n_rows, self.image_pose.n_cameras, ip.max_rotation_degrees, ip.lr, ip.start_global_step,
-                ip.prior_weight, ip.prior_rotation_degrees, ip.mean_weight,
+                n_rows,
+                self.image_pose.n_cameras,
+                ip.max_rotation_degrees,
+                ip.lr,
+                ip.start_global_step,
+                ip.prior_weight,
+                ip.prior_rotation_degrees,
+                ip.mean_weight,
             )
 
         log.info(
@@ -622,7 +628,9 @@ class RigCalib(BaseCalib):
         """The image rows trained since the last optimizer step (unique), then forgotten; None if none."""
         if not self._image_pose_rows or self.image_pose is None:
             return None
-        rows = torch.tensor(sorted(set(self._image_pose_rows)), dtype=torch.long, device=self.image_pose.residuals.device)
+        rows = torch.tensor(
+            sorted(set(self._image_pose_rows)), dtype=torch.long, device=self.image_pose.residuals.device
+        )
         self._image_pose_rows.clear()
         self.image_pose_trained[rows] = True
         return rows

@@ -757,5 +757,11 @@ class WarmupExponentialLR(LRScheduler):
 
 _StepFunSchedulers: dict[str, Type[LRScheduler]] = {
     cls.__name__: cls
-    for cls in (StepFunCosineAnnealingLR, StepFunPolynomialLR, StepFunExponentialLR, StepFunLinearLR, WarmupExponentialLR)
+    for cls in (
+        StepFunCosineAnnealingLR,
+        StepFunPolynomialLR,
+        StepFunExponentialLR,
+        StepFunLinearLR,
+        WarmupExponentialLR,
+    )
 }

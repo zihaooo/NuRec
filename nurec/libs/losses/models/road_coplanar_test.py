@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """road_top's coplanar term (lambdas.coplanar, 2026-12-02): the slope map and the spread along the road's normal."""
+
 import math
 
 import numpy as np
 import torch
 
 from nurec.libs.losses.models.render_losses import road_slope_map, sigma_along
+
 
 CELL = 0.2
 

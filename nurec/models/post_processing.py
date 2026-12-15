@@ -519,8 +519,17 @@ class RowSelectiveAdam(torch.optim.Optimizer):
     one float per row): each row's learning rate is the group's times its value (ppisp_row_lr_scale_file).
     """
 
-    def __init__(self, params, *, lr: float, betas: tuple[float, float], eps: float, row_params, rows_fn,
-                 row_lr_scale: torch.Tensor | None = None):
+    def __init__(
+        self,
+        params,
+        *,
+        lr: float,
+        betas: tuple[float, float],
+        eps: float,
+        row_params,
+        rows_fn,
+        row_lr_scale: torch.Tensor | None = None,
+    ):
         super().__init__(params, dict(lr=lr, betas=tuple(betas), eps=eps))
         self._row_param_ids = {id(p) for p in row_params}
         self._rows_fn = rows_fn
@@ -613,8 +622,11 @@ class PPISPPostProcessing(BasePostProcessing):
         if self.config.heldout_params != "controller":
             logger.info(
                 "PPISP render-time per-frame values: heldout_params=%s; %d camera frames (%d training), "
-                "camera ranges %s", self.config.heldout_params, len(self._g2t),
-                sum(1 for v in self._g2t if v >= 0), self._camera_ranges,
+                "camera ranges %s",
+                self.config.heldout_params,
+                len(self._g2t),
+                sum(1 for v in self._g2t if v >= 0),
+                self._camera_ranges,
             )
 
     def _neighbour_params(self, unique_frame_idx: int) -> tuple[torch.Tensor, torch.Tensor] | None:
@@ -631,10 +643,10 @@ class PPISPPostProcessing(BasePostProcessing):
         e, c = self.ppisp.exposure_params, self.ppisp.color_params
         if before is None or after is None:
             t = g2t[before if before is not None else after]
-            return e[t:t + 1], c[t:t + 1]
+            return e[t : t + 1], c[t : t + 1]
         w = (unique_frame_idx - before) / (after - before)
         tb, ta = g2t[before], g2t[after]
-        return (1 - w) * e[tb:tb + 1] + w * e[ta:ta + 1], (1 - w) * c[tb:tb + 1] + w * c[ta:ta + 1]
+        return (1 - w) * e[tb : tb + 1] + w * e[ta : ta + 1], (1 - w) * c[tb : tb + 1] + w * c[ta : ta + 1]
 
     def _interp_params(
         self, training_frame_idx: int, unique_frame_idx: int | None
@@ -644,8 +656,10 @@ class PPISPPostProcessing(BasePostProcessing):
         if self.training or unique_frame_idx is None:
             return None
         if training_frame_idx >= 0:
-            return (self.ppisp.exposure_params[training_frame_idx:training_frame_idx + 1],
-                    self.ppisp.color_params[training_frame_idx:training_frame_idx + 1])
+            return (
+                self.ppisp.exposure_params[training_frame_idx : training_frame_idx + 1],
+                self.ppisp.color_params[training_frame_idx : training_frame_idx + 1],
+            )
         return self._neighbour_params(unique_frame_idx)
 
     def _to_ppisp_config(self) -> PPISPConfig:
@@ -721,8 +735,16 @@ class PPISPPostProcessing(BasePostProcessing):
             params = self._interp_params(training_frame_idx, unique_frame_idx)
         if params is not None:  # heldout_params="interp": fitted or interpolated per-frame values, no controller
             transformed_rgb = ppisp_lib.ppisp_apply(
-                params[0].reshape(1), self.ppisp.vignetting_params, params[1].reshape(1, -1), self.ppisp.crf_params,
-                rgb, pixel_coords, resolution[0], resolution[1], unique_sensor_idx, 0,
+                params[0].reshape(1),
+                self.ppisp.vignetting_params,
+                params[1].reshape(1, -1),
+                self.ppisp.crf_params,
+                rgb,
+                pixel_coords,
+                resolution[0],
+                resolution[1],
+                unique_sensor_idx,
+                0,
             )
         else:
             # The new library expects pixel coordinates and (W, H) resolution
@@ -838,12 +860,20 @@ class PPISPPostProcessing(BasePostProcessing):
                     raise ValueError(f"ppisp_row_lr_scale_file has {scale.shape[0]} values for {n_rows} per-frame rows")
                 row_lr_scale = torch.from_numpy(scale).to(self.ppisp.exposure_params.device)
                 fast = scale != 1.0
-                logger.info("PPISP per-frame rows: learning rate x %s on %d of %d rows (%s)",
-                            sorted(set(np.round(scale[fast], 4).tolist())) or "1", int(fast.sum()), n_rows,
-                            self.config.ppisp_row_lr_scale_file)
+                logger.info(
+                    "PPISP per-frame rows: learning rate x %s on %d of %d rows (%s)",
+                    sorted(set(np.round(scale[fast], 4).tolist())) or "1",
+                    int(fast.sum()),
+                    n_rows,
+                    self.config.ppisp_row_lr_scale_file,
+                )
             ppisp_optimizers[0] = RowSelectiveAdam(
-                group["params"], lr=group["lr"], betas=group["betas"], eps=group["eps"],
-                row_params=[self.ppisp.exposure_params, self.ppisp.color_params], rows_fn=self._pop_trained_rows,
+                group["params"],
+                lr=group["lr"],
+                betas=group["betas"],
+                eps=group["eps"],
+                row_params=[self.ppisp.exposure_params, self.ppisp.color_params],
+                rows_fn=self._pop_trained_rows,
                 row_lr_scale=row_lr_scale,
             )
             logger.info("PPISP per-frame exposure / colour rows: row-selective Adam (only the trained frame's rows)")

@@ -873,9 +873,7 @@ class TestSupervisedOnlyCameraSetup(unittest.TestCase):
                     "nurec.systems.gaussians.find_local_eligible_camera_pairs", return_value=[("cam", 3)]
                 ) as find,
                 mock.patch("nurec.systems.gaussians.gather_eligible_camera_pairs", return_value={("cam", 3)}),
-                mock.patch(
-                    "nurec.systems.gaussians.install_eligible_camera_plan", return_value=self._restriction()
-                ),
+                mock.patch("nurec.systems.gaussians.install_eligible_camera_plan", return_value=self._restriction()),
                 mock.patch("torch.distributed.is_available", return_value=False),
             ):
                 system._setup_component_only_camera_supervision()

@@ -33,8 +33,6 @@ from __future__ import annotations
 
 import math
 
-from typing import Optional
-
 import torch
 
 from gsplat.strategy import MCMCOperation, MCMCRowPlan
@@ -254,18 +252,26 @@ class ECADStrategy(MCMCStrategy):
                 # taken one optimizer step since the render: R3a 7e-4 at the right start, 0.63 at a wrong one)
                 mine = node.get_densities().detach().reshape(-1).float()
                 error = float((opacities[rows].float() - mine).abs().mean())
-                tqdm.write(f"ECADStrategy: {layer_id} = rendered rows {offset}:{offset + num} of {total}, "
-                           f"opacity mean |diff| {error:.2e}")
+                tqdm.write(
+                    f"ECADStrategy: {layer_id} = rendered rows {offset}:{offset + num} of {total}, "
+                    f"opacity mean |diff| {error:.2e}"
+                )
                 if error > 1e-2:
-                    raise RuntimeError(f"ECAD: rendered rows {offset}:{offset + num} do not hold layer {layer_id} "
-                                       f"(opacity mean |diff| {error:.3f}): the render's layer order is not "
-                                       "gaussians_nodes order")
+                    raise RuntimeError(
+                        f"ECAD: rendered rows {offset}:{offset + num} do not hold layer {layer_id} "
+                        f"(opacity mean |diff| {error:.3f}): the render's layer order is not "
+                        "gaussians_nodes order"
+                    )
                 self._rows_checked.add(layer_id)
             self._accumulate_layer(
-                layer_id, node, radii[rows], None if conics is None else conics[rows],
+                layer_id,
+                node,
+                radii[rows],
+                None if conics is None else conics[rows],
                 None if opacities is None else opacities[rows],
                 None if ssim_probe.grad is None else ssim_probe.grad[rows],
-                None if weight_probe.grad is None else weight_probe.grad[rows], origin,
+                None if weight_probe.grad is None else weight_probe.grad[rows],
+                origin,
             )
 
     @torch.no_grad()
@@ -306,9 +312,7 @@ class ECADStrategy(MCMCStrategy):
 
     # --------------------------------------------------------------- sampling
 
-    def _source_weights(
-        self, layer_id: str, node: BaseGaussianModel, step: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def _source_weights(self, layer_id: str, node: BaseGaussianModel, step: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Gradient-and-confidence and SSIM source weights over the layer's current rows."""
         count = self._grad_count[layer_id]
         mean_grad = torch.where(count > 0, self._grad_sum[layer_id] / count.clamp_min(1.0), 0.0)
@@ -360,14 +364,25 @@ class ECADStrategy(MCMCStrategy):
         # alternating sum then cancels in float32 and a revised scale can come out non-positive, which gsplat's row-plan
         # check rejects (P12_wd4elens, step 14k). Recompute only those rows with half the children until they are
         # valid; rows that were valid are untouched, so runs that never hit this are unchanged.
-        bad = ~(torch.isfinite(revised_scales).all(-1) & (revised_scales > 0).all(-1) & torch.isfinite(revised_opacities))
+        bad = ~(
+            torch.isfinite(revised_scales).all(-1) & (revised_scales > 0).all(-1) & torch.isfinite(revised_opacities)
+        )
         if bad.any():
-            self._warn_once("split", f"ECAD: {int(bad.sum())} split rows with non-positive revised scales; recomputing with fewer children")
+            self._warn_once(
+                "split",
+                f"ECAD: {int(bad.sum())} split rows with non-positive revised scales; recomputing with fewer children",
+            )
             for _ in range(8):
                 ratios[bad] = (ratios[bad] // 2).clamp_min(2)
-                o, s = compute_relocation(opacities[bad], scales[bad], ratios[bad], self.binoms, self.config.opacity_threshold)
+                o, s = compute_relocation(
+                    opacities[bad], scales[bad], ratios[bad], self.binoms, self.config.opacity_threshold
+                )
                 revised_opacities[bad], revised_scales[bad] = o, s
-                bad = ~(torch.isfinite(revised_scales).all(-1) & (revised_scales > 0).all(-1) & torch.isfinite(revised_opacities))
+                bad = ~(
+                    torch.isfinite(revised_scales).all(-1)
+                    & (revised_scales > 0).all(-1)
+                    & torch.isfinite(revised_opacities)
+                )
                 if not bad.any():
                     break
             if bad.any():  # last resort: keep the source's own opacity and scale for these few rows
