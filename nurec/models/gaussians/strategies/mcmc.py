@@ -1216,9 +1216,10 @@ class BaseMCMCStrategy(BaseGaussianStrategy):
     ) -> None: ...
 
 
-class BaseOrdinaryMCMCStrategy(BaseMCMCStrategy):
-    """Ordinary opacity-weighted MCMC densification's policy, shared by MCMCStrategy and mcity's ECADStrategy (which
-    changes only the scores), so each can narrow ``config`` to its own config class."""
+class MCMCStrategy(BaseMCMCStrategy):
+    """Ordinary opacity-weighted MCMC densification."""
+
+    config: MCMCStrategyConfig
 
     def _should_track_visibility(self) -> bool:
         return self._relocation_uses_visibility()
@@ -1252,12 +1253,6 @@ class BaseOrdinaryMCMCStrategy(BaseMCMCStrategy):
         weights: Mapping[str, torch.Tensor] | None,
     ) -> None:
         self._add_to_pool(selected, cap)
-
-
-class MCMCStrategy(BaseOrdinaryMCMCStrategy):
-    """Ordinary opacity-weighted MCMC densification."""
-
-    config: MCMCStrategyConfig
 
 
 class TamingGSMCMCStrategy(BaseMCMCStrategy):

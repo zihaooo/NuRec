@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import math
 
+from collections.abc import Mapping
+
 import torch
 
 from gsplat.strategy import MCMCOperation, MCMCRowPlan
@@ -44,7 +46,7 @@ from nurec.models.gaussians.gaussians_model import BaseGaussianModel
 from nurec.models.gaussians.renderers import ECAD_RENDER_STATE
 from nurec.models.gaussians.strategies.base import BaseGaussianStrategy
 from nurec.models.gaussians.strategies.gsplat_mcmc_adapter import _apply_and_publish, _build_owners
-from nurec.models.gaussians.strategies.mcmc import BaseOrdinaryMCMCStrategy
+from nurec.models.gaussians.strategies.mcmc import BaseMCMCStrategy, _TopologyMutation
 from nurec.models.gaussians.strategies.selected_gaussian_nodes import SelectedGaussianNodes
 from nurec.models.nn_extensions import TypedModuleDict
 from nurec.utils.batch import DataAndRenderingBatch
@@ -98,8 +100,20 @@ def _quat_to_rotmat(quats: torch.Tensor) -> torch.Tensor:
     ).reshape(-1, 3, 3)
 
 
-class ECADStrategy(BaseOrdinaryMCMCStrategy):
-    """Efficient Confidence-Aware Densification; see the module docstring."""
+def _shared_pool_unused(hook: str) -> RuntimeError:
+    """The error a BaseMCMCStrategy shared-pool decision raises in ECAD, whose own step loop never asks it."""
+    return RuntimeError(
+        f"ECADStrategy.{hook}: ECAD relocates and grows each layer itself and never runs BaseMCMCStrategy's"
+        " shared-pool relocation or addition"
+    )
+
+
+class ECADStrategy(BaseMCMCStrategy):
+    """Efficient Confidence-Aware Densification; see the module docstring.
+
+    Sits on BaseMCMCStrategy beside MCMCStrategy and TamingGSMCMCStrategy, as NuRec adds its own densification
+    methods, so mcmc.py stays NuRec's own file.
+    """
 
     config: ECADStrategyConfig
 
@@ -514,6 +528,43 @@ class ECADStrategy(BaseOrdinaryMCMCStrategy):
         self._ssim_sum[layer_id] = torch.zeros(num, device=device)
         self._stat_rows(layer_id, num, device)
         return stats
+
+    # ---------------------------------------------- BaseMCMCStrategy's decisions
+    # BaseMCMCStrategy leaves seven decisions to its subclasses. ECAD replaces the base's step loop (below) with its
+    # own per-layer relocation and growth, so only the two visibility ones are ever asked, and ECAD answers them as
+    # MCMCStrategy does. The other five belong to the base's shared-pool relocation and addition, which ECAD never
+    # runs: they raise, so a change that routes ECAD through them fails loudly.
+
+    def _should_track_visibility(self) -> bool:
+        return self._relocation_uses_visibility()
+
+    def _strict_visibility(self) -> bool:
+        return False
+
+    def _co_scheduled_source_weights(
+        self, due_operations: tuple[_TopologyMutation, ...], gaussians_nodes: TypedModuleDict[BaseGaussianModel]
+    ) -> dict[str, torch.Tensor] | None:
+        raise _shared_pool_unused("_co_scheduled_source_weights")
+
+    def _validate_reindex_values(self, values: Mapping[str, torch.Tensor] | None) -> None:
+        raise _shared_pool_unused("_validate_reindex_values")
+
+    def _relocate_shared_pool(
+        self, selected: SelectedGaussianNodes, reindexed_values: dict[str, torch.Tensor] | None
+    ) -> int:
+        raise _shared_pool_unused("_relocate_shared_pool")
+
+    def _validate_addition_weights(self, values: Mapping[str, torch.Tensor] | None) -> None:
+        raise _shared_pool_unused("_validate_addition_weights")
+
+    def _add_shared_pool(
+        self,
+        selected: SelectedGaussianNodes,
+        cap: int,
+        global_step: int | None,
+        weights: Mapping[str, torch.Tensor] | None,
+    ) -> None:
+        raise _shared_pool_unused("_add_shared_pool")
 
     # -------------------------------------------------------------- per step
 

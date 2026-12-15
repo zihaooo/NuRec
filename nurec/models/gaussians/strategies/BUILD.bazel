@@ -121,6 +121,15 @@ pytest_test(
 )
 
 pytest_test(
+    name = "ecad_test",
+    srcs = ["ecad_test.py"],
+    deps = [
+        ":pylib",
+        ":pylib_test_utils",
+    ],
+)
+
+pytest_test(
     name = "cuboid_mcmc_test",
     srcs = ["cuboid_mcmc_test.py"],
     deps = [
