@@ -689,8 +689,9 @@ class ExtraSignalSkyMlpBackground(SkyMlpBackground):
         rays_d: torch.Tensor,
         results: GaussiansCompositeReturn,
         is_training: bool,
+        timestamps_us: torch.Tensor | None = None,  # mcity's time-dependent sky (SkyMlpBackground.forward)
     ) -> None:
-        super().forward(rays_d, results, is_training)  # writes rgb independently of extras below
+        super().forward(rays_d, results, is_training, timestamps_us=timestamps_us)  # writes rgb independently of extras
 
         rendered_cam = results.rendered_cam
         if rendered_cam is None or rendered_cam.extra_ray_signals is None:

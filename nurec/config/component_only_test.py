@@ -12,6 +12,7 @@ full ``LayerConfigType`` models.
 import unittest
 
 from types import SimpleNamespace
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -557,7 +558,7 @@ class TestTrainableRows(unittest.TestCase):
     def _layers(self) -> dict:
         return {"background": _background_cfg(), "dynamic_rigids": _rigids_cfg()}
 
-    def _config(self, **entry: object) -> ComponentOnlyConfig:
+    def _config(self, **entry: Any) -> ComponentOnlyConfig:
         return ComponentOnlyConfig(enabled=True, layers={"background": ComponentOnlyLayerConfig(**entry)})
 
     def test_enabled_background_accepted(self) -> None:

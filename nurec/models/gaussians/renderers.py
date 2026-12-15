@@ -1944,11 +1944,12 @@ class GSplatRenderer(BaseGaussianRenderer):
                     if ecad_dim:
                         # Split the ECAD channels off before NuRec parses its own extra signals. ECAD renders only
                         # training views, which NuRec renders one camera at a time, so it keeps view 0 as [H, W, 4].
-                        assert extra_signals.shape[0] == 1, "ECAD expects one camera view per training render"
+                        rendered_extra: torch.Tensor = render_extra_signals[0]
+                        assert rendered_extra.shape[0] == 1, "ECAD expects one camera view per training render"
                         ECAD_RENDER_STATE.capture(
-                            extra_signals[0, ..., -ecad_dim:], meta, gaussian_params.opacities, rendering_data
+                            rendered_extra[0, ..., -ecad_dim:], meta, gaussian_params.opacities, rendering_data
                         )
-                        extra_signals = extra_signals[..., :-ecad_dim] if extra_signals.shape[-1] > ecad_dim else None
+                        extra_signals = rendered_extra[..., :-ecad_dim] if rendered_extra.shape[-1] > ecad_dim else None
 
                 if extra_signals is not None:
                     E = extra_signals.shape[-1]
