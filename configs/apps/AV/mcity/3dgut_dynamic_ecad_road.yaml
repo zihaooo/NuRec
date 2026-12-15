@@ -36,3 +36,6 @@ model:
     road:
       initialization:
         z_offset: -0.86
+        # the road mesh NuRec 26.10 built (its default; 26.11 moved the default to delaunay), so road runs started
+        # on either release start from the same mesh
+        mesh_topology: grid

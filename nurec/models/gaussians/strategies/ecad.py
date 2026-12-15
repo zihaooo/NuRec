@@ -512,7 +512,7 @@ class ECADStrategy(MCMCStrategy):
         **kwargs,
     ) -> None:
         for gaussian_model in gaussians_nodes.values():
-            gaussian_model.raise_if_mcmc_publication_failed()
+            gaussian_model.raise_if_publication_failed()
 
         if self._fresh_start and not self._confidence_initialized and global_step <= 1:
             self.maybe_initialize_buffers(gaussians_nodes)

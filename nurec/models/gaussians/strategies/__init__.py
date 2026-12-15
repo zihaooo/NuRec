@@ -1,9 +1,9 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 from nurec.models.gaussians.strategies.base import BaseGaussianStrategy
 from nurec.models.gaussians.strategies.gsplat import GSplatStrategy
-from nurec.models.gaussians.strategies.mcmc import MCMCStrategy
+from nurec.models.gaussians.strategies.mcmc import BaseMCMCStrategy, MCMCStrategy, TamingGSMCMCStrategy
 
 
 try:
@@ -22,5 +22,7 @@ __all__ = [
     "BaseGaussianStrategy",
     "ECADStrategy",
     "GSplatStrategy",
+    "BaseMCMCStrategy",
     "MCMCStrategy",
+    "TamingGSMCMCStrategy",
 ]

@@ -19,16 +19,15 @@ NVIDIA Omniverse™ NuRec is a set of APIs and libraries that leverage Gaussian-
 
 ## What's New
 
-**NuRec 26.10**
+**NuRec 26.11**
 
-- **Modular SDK source.** Inspect and customize GPU-accelerated building blocks, reconstruction models, training systems, and rendering services. Start with the [source overview](#repository-overview), [sensor library](nurec/libs/sensors/README.md), and [loss library](nurec/libs/losses/README.md).
-- **Container-based development and execution.** Build a development container from the GHCR development dependencies image, and use separate runtime images for the reconstruction application and tools. See [build setup](#build-develop-and-run-from-source) and the [AV benchmark workflow](workflows/av_benchmark/README.md).
-- **LiDAR v2:** Reconstruct a scene from measured rays and render observations for spinning and solid-state sensors with different scan patterns, sensor geometries, and timing, including simultaneous multi-LiDAR rendering at new vehicle poses. See the [LiDAR implementation](nurec/utils/unstructured_lidar.py) and [sensor API](nurec/grpc/protos/sensorsim.proto).
-- **Radar reprojection.** Update recorded radar returns and Doppler estimates for simulated vehicle and actor poses, supporting closed-loop sensor-fusion evaluation within the coverage of recorded viewpoints. See the [repository][radar-repo] and [build and usage guide][radar-usage].
-- **A reproducible AV benchmark workflow.** Run a defined reconstruction-to-evaluation chain with task timings, image and object metrics, and scene export. See the [workflow](workflows/av_benchmark/README.md).
-- **A Physical AI dataset refresh.** Updated reconstructions and benchmark results for Physical AI scenes; the [dataset card][dataset-av-nurec] is the source for available versions.
+- **Scene loading and camera rendering.** Prefetch a local Gaussian USDZ before switching scenes. When rendering compatible camera views in a batch, the server can prepare the scene once for the batch. See [scene prefetch](nurec/grpc/release/README.md#scene-prefetch) and [camera batching](nurec/grpc/release/README.md#service-overview).
+- **Batched CUDA IPC image delivery.** A single-process server can deliver up to eight camera images directly to a client on the same host and GPU. Read the images when the call returns, or use CUDA events to wait for them on the client stream. See the [CUDA IPC guide](nurec/libs/cuda_ipc_transport/README.md#camera-batches-and-completion).
+- **Native LiDAR firing patterns and per-ray outputs.** Request distances, validity masks, and optional intensities in NCore firing-pattern order, including slots for rays that missed. See the [LiDAR migration guide](nurec/grpc/release/LIDAR_MIGRATION.md#per-ray-contract-and-compatibility).
+- **Actor cloning and hiding.** Create variants of a captured scene by cloning an actor onto a new track or hiding a selected actor with `exclude`. See the [asset-editing guide](nurec/utils/edit/README.md).
+- **Gaussian USD export from USDZ.** Export a Gaussian USD asset directly from an existing NuRec USDZ. The exporter automatically partitions large Gaussian layers and writes updated camera intrinsics when exporting supported camera rigs. See the [export guide](nurec/utils/io/export/README.md#export-gaussian-usd-asset).
 
-For release-specific changes, container versions, and known issues, see the [NuRec 26.10 release notes][release-notes].
+For release-specific changes, container versions, and known issues, see the [NuRec release notes][release-notes].
 
 ## What is Omniverse NuRec?
 
@@ -61,6 +60,10 @@ Choose the guide that matches your application. Check the [hardware][hardware] a
 **Bring your own data:** follow [Prepare Data][prepare-data], [Generate Auxiliary Data][aux-data], and [Reconstruct an AV Scene][reconstruction]. For robotics inputs, use the robotics guide above.
 
 **Render a USDZ artifact:** the [render command][render-command] uses a trained artifact without the original dataset or a gRPC service. Render camera images by default, or use `--lidar` for native LiDAR point clouds. Run each modality separately with its own output directory.
+
+## Agent Skills
+
+NuRec agent skills guide coding agents through dataset discovery, data onboarding, reconstruction, rendering, and AV benchmarking. The skills are included in this repository under [`skills/`](skills/). See the [NuRec Agent Skills index][agent-skills-guide] for available skills and usage guidance.
 
 ## Which repository should I use?
 
@@ -172,13 +175,13 @@ NuRec assets are distributed through six channels. Use the one that matches what
 | What                           | Where                                                                                       | How to get it                                    | Terms                                                |
 | ------------------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------- |
 | NuRec source                   | GitHub: [NVIDIA/NuRec][nurec-repo]                                                          | `git clone https://github.com/NVIDIA/NuRec.git`  | Apache 2.0                                           |
-| Development dependencies image | GitHub Container Registry: `ghcr.io/nvidia/nurec/nurec_dev_deps`                            | `docker pull`; tag 26.10                         | See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
+| Development dependencies image | GitHub Container Registry: `ghcr.io/nvidia/nurec/nurec_dev_deps`                            | `docker pull`; tag 26.11                         | See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) |
 | Runtime images                 | NVIDIA NGC: [Omniverse NuRec container][ngc-container] · [NuRec Tools][ngc-tools-container] | `docker pull`; use the tag for your release      | As listed on the NGC catalog pages                   |
 | Models                         | Hugging Face: [nvidia][nvidia-models]                                                       | Download from each model card                    | NVIDIA Open Model License                            |
 | Datasets                       | Hugging Face: [Physical AI collection][physical-ai-collection]                              | Accept each dataset's terms on Hugging Face      | Per dataset; see [Datasets](#datasets)               |
 | Python packages                | PyPI                                                                                        | `pip install nvidia-ncore`, `pip install gsplat` | Apache 2.0                                           |
 
-**Choosing between GHCR and NGC.** Use the GHCR development dependencies image to build a development container for this repository. Runtime containers are distributed through NVIDIA NGC. Follow the [release notes][release-notes] for the image names and tags appropriate to your release.
+**Choosing between GHCR and NGC.** Build the development container for this repository from `deps/docker/Dockerfile-dev.build`, copying in the pre-installed dependencies from the GHCR development dependencies image. Runtime containers are distributed through NVIDIA NGC. Follow the [release notes][release-notes] for the image names and tags appropriate to your release.
 
 ## Build, develop, and run from source
 
@@ -199,10 +202,6 @@ For source-checkout training and checkpoint validation, follow the [reconstructi
 ### Render a trained scene
 
 Render camera images or native LiDAR point clouds from a USDZ artifact without the original recording or a live gRPC service. Follow the [source rendering guide][render-command] for commands, camera and LiDAR selection, resolution defaults, and separate invocations for each modality.
-
-## Agent Skills
-
-NuRec agent skills guide coding agents through dataset discovery, data onboarding, reconstruction, rendering, and AV benchmarking. The skills are included in this repository under [`skills/`](skills/). See the [NuRec Agent Skills index][agent-skills-guide] for available skills and usage guidance.
 
 ## Datasets
 
